@@ -17,6 +17,7 @@ from ninjax.battle.residuals import (
 )
 from ninjax.enums.field import Terrain, Weather
 from ninjax.records.events import Cause
+from ninjax.moves.delayed import resolve_delayed_attacks
 from ninjax.restrictions import tick_hit_restrictions
 from ninjax.side.faint_effects import direct_faint, resolve_faints
 from ninjax.side.form_effects import reactive_form_update
@@ -86,12 +87,14 @@ def step_field(
     state: BattleState,
 ) -> tuple[jax.Array, BattleState]:
     """Run the residual schedule, resolving faints between HP phases."""
+    order = residual_speed_order(state)
+    key, state = resolve_delayed_attacks(key, state, order)
+    # A delayed hit can create terrain before its ordinary residual tick.
     weather_duration = jnp.maximum(state.weather.duration - 1, 0)
     new_weather = jnp.where(weather_duration > 0, state.weather.weather, 0)
     terrain_duration = jnp.maximum(state.terrain.duration - 1, 0)
     new_terrain = jnp.where(terrain_duration > 0, state.terrain.terrain, 0)
 
-    order = residual_speed_order(state)
     key, state = step_side_conditions(key, state)
     state = run_hp_residuals(state, (ResidualHPPhase.WEATHER, ResidualHPPhase.WISH, ResidualHPPhase.GRASSY_TERRAIN), order)
     key, state = lax.cond(state.winner < 0, _before_status, _skip_ordered_group, key, state, order)

@@ -12,7 +12,7 @@ import jax.numpy as jnp
 from flax import struct
 from jumanji import specs
 
-from ninjax.records.events import CAPACITY, TransitionEvents
+from ninjax.records.events import CAPACITY, EventKind, TransitionEvents
 from ninjax.restrictions import active_restriction_mask
 
 
@@ -182,6 +182,59 @@ def observe(env, state):
         selected=masked(state.selected, own), tera_type=masked(t.tera_type[..., 0], tera_known),
         tera_type_known=tera_known,
         is_terastallized=masked(t.is_terastallized[..., 0], public))
+    # Keep the owner's real party view while projecting the opponent's current
+    # active HP and status onto the apparent team slot.
+    for observer in (0, 1):
+        opponent = 1 - observer
+        actual = b.active_index[opponent, 0]
+        disguise = b.illusion_slot[opponent]
+        active_illusion = disguise >= 0
+        shown = jnp.maximum(disguise, 0)
+        shown_values = {'hp_fraction': hp[observer, 1, actual], 'hp_known': True,
+                        'status': t.status[opponent, actual, 0],
+                        'level': t.stat_table.level[opponent, shown, 0],
+                        'is_terastallized': t.is_terastallized[opponent, actual, 0]}
+        for name, shown_value in shown_values.items():
+            value = team[name]
+            value = value.at[observer, 1, shown].set(jnp.where(
+                active_illusion, shown_value, value[observer, 1, shown]))
+            # Hide activity-derived information for the true slot.
+            value = value.at[observer, 1, actual].set(jnp.where(
+                active_illusion, jnp.zeros_like(value[observer, 1, actual]), value[observer, 1, actual]))
+            team[name] = value
+        shows_tera = active_illusion & t.is_terastallized[opponent, actual, 0]
+        team['tera_type'] = team['tera_type'].at[observer, 1, shown].set(jnp.where(
+            shows_tera, t.tera_type[opponent, actual, 0], team['tera_type'][observer, 1, shown]))
+        team['tera_type_known'] = team['tera_type_known'].at[observer, 1, shown].set(
+            team['tera_type_known'][observer, 1, shown] | shows_tera)
+        hide_real_tera = active_illusion & ~sheet[observer, 1, actual]
+        team['tera_type'] = team['tera_type'].at[observer, 1, actual].set(jnp.where(
+            hide_real_tera, 0, team['tera_type'][observer, 1, actual]))
+        team['tera_type_known'] = team['tera_type_known'].at[observer, 1, actual].set(
+            team['tera_type_known'][observer, 1, actual] & ~hide_real_tera)
+        known_item = b.known_items[opponent, actual]
+        show_item = active_illusion & (known_item >= 0)
+        team['item'] = team['item'].at[observer, 1, shown].set(jnp.where(
+            show_item, known_item, team['item'][observer, 1, shown]))
+        team['item_known'] = team['item_known'].at[observer, 1, shown].set(
+            team['item_known'][observer, 1, shown] | show_item)
+        hide_real_item = active_illusion & ~sheet[observer, 1, actual]
+        team['item'] = team['item'].at[observer, 1, actual].set(jnp.where(
+            hide_real_item, 0, team['item'][observer, 1, actual]))
+        team['item_known'] = team['item_known'].at[observer, 1, actual].set(
+            team['item_known'][observer, 1, actual] & ~hide_real_item)
+        # The apparent Pokémon's species, form and types come from its own
+        # stored identity. Public moves have their own appearance-time history.
+        public_moves = jnp.where(hidden_copies[opponent], 0, b.public_move_ids[opponent])
+        imitated_moves = b.illusion_move_ids[opponent]
+        public_moves = public_moves.at[shown].set(jnp.where(active_illusion & (imitated_moves != 0),
+            imitated_moves, public_moves[shown]))
+        visible_moves = public_moves != 0
+        if env.params.information_mode != 2:
+            team['moves'] = team['moves'].at[observer, 1].set(public_moves)
+            team['moves_known'] = team['moves_known'].at[observer, 1].set(visible_moves)
+        team['species_known'] = team['species_known'].at[observer, 1, shown].set(
+            team['species_known'][observer, 1, shown] | active_illusion)
     r = b.volatile_status.residuals
     active = dict(slot=relative(b.active_index[:, 0]), boosts=relative(b.boosts.normal_boosts),
                   accuracy_evasion=relative(b.boosts.acc_boosts),
@@ -209,6 +262,11 @@ def observe(env, state):
                   roost=relative(b.volatile_status.roost[:, 0]),
                   active_move_actions=relative(b.volatile_status.move_history.active_move_actions[:, 0]),
                   previous_move_result=relative(b.volatile_status.move_history.previous_move_result[:, 0]))
+    for observer in (0, 1):
+        opponent = 1 - observer
+        slot = jnp.where(b.illusion_slot[opponent] >= 0, b.illusion_slot[opponent],
+                         b.active_index[opponent, 0])
+        active['slot'] = active['slot'].at[observer, 1].set(slot)
     hazards, conditions = b.hazards, b.side_conditions
     sides = dict(stealth_rocks=relative(hazards.stealth_rocks[:, 0]), sticky_webs=relative(hazards.sticky_webs[:, 0]),
                  spikes=relative(hazards.spikes[:, 0]), toxic_spikes=relative(hazards.toxic_spikes[:, 0]),
@@ -228,11 +286,13 @@ def observe(env, state):
     def event_view(player):
         e = b.events.unpack()
         target_own = e.target == player
-        hp_event = (e.kind == 1)
+        hp_event = e.kind == EventKind.HP
+        opponent_switch = (e.kind == EventKind.SWITCH) & ~target_own
         return e.replace(source=jnp.where(e.source < 0, -1, (e.source != player).astype(jnp.int32)),
             target=jnp.where(e.target < 0, -1, (e.target != player).astype(jnp.int32)),
-            before=jnp.where(hp_event & ~target_own, 0, e.before),
-            after=jnp.where(hp_event & ~target_own, 0, e.after),
+            slot=jnp.where(target_own, e.slot, b.events.apparent_slot),
+            before=jnp.where(hp_event & ~target_own, 0, jnp.where(opponent_switch, b.events.apparent_slot, e.before)),
+            after=jnp.where(hp_event & ~target_own, 0, jnp.where(opponent_switch, b.events.apparent_switch_to, e.after)),
             hp_change=jnp.where(target_own, e.hp_change, 0))
     transitions = jax.vmap(event_view)(jnp.arange(2))
     return Observation(TeamObservation(**team), ActiveObservation(**active), SideObservation(**sides),

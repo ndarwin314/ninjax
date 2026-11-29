@@ -62,7 +62,7 @@ def type_move(key, state, player, ident):
     first = state.active_move_field('type', player)[0, 0]
     last = state.volatile_status.move_history.last_move_type[target, 0]
     candidates = jnp.arange(TYPE_EFFECTIVENESS.shape[0])
-    possibilities = (last != Type.NONE) & (candidates != Type.NONE) & (
+    possibilities = (last != Type.NONE) & (candidates != Type.NONE) & (candidates != Type.STELLAR) & (
         TYPE_EFFECTIVENESS[last] < 1) & ~jnp.any(candidates[:, None] == own_types, axis=1)
     eligible = conversion_two & jnp.any(possibilities) & can_change_type(state, player)
     key, random_type = jax.lax.cond(eligible, _conversion_type, _no_conversion, key, possibilities)
@@ -92,7 +92,8 @@ def lose_type(state, player, removed):
 def color_change(state, player, hit_type, enabled):
     """Change a surviving target to the type of a damaging hit."""
     types = state.effective_types(player, include_added=True)
-    change = enabled & (hit_type != Type.NONE) & ~jnp.any(types == hit_type) & can_change_type(state, player)
+    change = enabled & (hit_type != Type.NONE) & (hit_type != Type.STELLAR) & (
+        ~jnp.any(types == hit_type) & can_change_type(state, player))
     state = set_types(state, player, jnp.stack((hit_type, jnp.int32(Type.NONE))), Type.NONE, change)
     return emit(state, EventKind.ABILITY, player, detail=A.COLOR_CHANGE, enabled=change)
 

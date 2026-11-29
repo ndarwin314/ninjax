@@ -41,6 +41,11 @@ there is no reveal-order remapping or inferred ability knowledge tracker. Frisk
 retains public item knowledge by owner/team slot. Public consumption and removal
 update that knowledge to no item; Trick and Switcheroo update knowledge of both
 exchanged items. Sleep Talk reveals the called move independently of PP usage.
+While Illusion is active, the opponent's active slot points to the apparent
+teammate. Public HP, status, Tera state, item reveals and observed moves follow
+that appearance.
+Breaking Illusion associates observed moves with the actual Pokémon. Switch and
+other transition events retain the apparent slot seen when each event occurred.
 
 ## Transition events
 

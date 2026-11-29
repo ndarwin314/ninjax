@@ -302,3 +302,8 @@ class AbilityEnum(JaxEnum):
     SIMPLE = auto()
     WONDER_GUARD = auto()
     TERA_SHELL = auto()
+    EMBODY_ASPECT_TEAL = auto()
+    EMBODY_ASPECT_WELLSPRING = auto()
+    EMBODY_ASPECT_HEARTHFLAME = auto()
+    EMBODY_ASPECT_CORNERSTONE = auto()
+    TERAFORM_ZERO = auto()

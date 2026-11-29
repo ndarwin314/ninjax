@@ -43,6 +43,8 @@ for projection and report interaction parity based on behavior checks.
 - Run relevant tests using the project environment after changing code. Ordinary
   mechanic tests run with JIT enabled. Pytest enables the persistent cache at
   `.profiling/jax-cache` by default.
+- Pytest defaults to the faster CPU compilation settings. Use
+  `pytest --jax-compile-mode production` to validate production compiler defaults.
 - Use `pytest --run-jit` when the change needs opt-in compiled integration tests.
   Put `vmap` and `scan` tests in `unit_tests/batched`. Run
   `pytest --run-batched unit_tests/batched` at major checkpoints or on explicit
@@ -70,6 +72,7 @@ report back to the coordinator.
 | `ninjax_implementer` | Make the scoped change in assigned source and data files. Report changed files, behavior decisions, and checks. |
 | `ninjax_tester` | Verify behavior and add focused regression coverage when needed in assigned test files. Report exact commands, outcomes, and coverage gaps. |
 | `ninjax_reviewer` | Inspect the integrated diff for mechanics, JAX compatibility, and regressions. Report findings with file locations without editing them. |
+| `ninjax_benchmark_analyst` | Analyze compilation and execution benchmarks. Report bottlenecks, ranked change proposals, and validation plans. |
 
 1. Give each specialist a goal, expected result, and explicit file ownership.
    Assign one editor per file at a time and preserve existing worktree changes.

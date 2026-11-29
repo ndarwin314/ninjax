@@ -219,9 +219,9 @@ def chain_status_and_defender_power_modifiers(modifier, move, ability, defender_
 
 def chain_item_power_modifiers(modifier, move_type, item, form, species, item_suppressed=False):
     """Chain represented held-item power bonuses at priority 15."""
-    mask = (((item == ItemEnum.WELLSPRING_MASK) & (form == FormEnum.OGERPON_WELLSPRING)) |
-        ((item == ItemEnum.HEARTHFLAME_MASK) & (form == FormEnum.OGERPON_HEARTHFLAME)) |
-        ((item == ItemEnum.CORNERSTONE_MASK) & (form == FormEnum.OGERPON_CORNERSTONE)))
+    mask = (((item == ItemEnum.WELLSPRING_MASK) & ((form == FormEnum.OGERPON_WELLSPRING) | (form == FormEnum.OGERPON_WELLSPRING_TERA))) |
+        ((item == ItemEnum.HEARTHFLAME_MASK) & ((form == FormEnum.OGERPON_HEARTHFLAME) | (form == FormEnum.OGERPON_HEARTHFLAME_TERA))) |
+        ((item == ItemEnum.CORNERSTONE_MASK) & ((form == FormEnum.OGERPON_CORNERSTONE) | (form == FormEnum.OGERPON_CORNERSTONE_TERA))))
     type_boost = (((item == ItemEnum.MAGNET) & (move_type == Type.ELECTRIC)) |
         ((item == ItemEnum.SILK_SCARF) & (move_type == Type.NORMAL)) |
         ((item == ItemEnum.SOUL_DEW) & ((species == 380) | (species == 381)) &
@@ -334,14 +334,18 @@ def apply_weather_damage(ident, damage, move_type, weather):
     return apply_modifier(damage, jnp.where(boosted, 6144, jnp.where(weakened, 2048, 4096)))
 
 
-def stab_damage_modifier(types, tera_type, terastallized, ability, move_type):
-    """Return the represented ordinary and matching-Tera STAB factor."""
-    tera = terastallized & (tera_type == move_type)
+def stab_damage_modifier(types, tera_type, terastallized, ability, move_type, stellar_boost=False):
+    """Return ordinary, matching-Tera or one-use Stellar STAB factors."""
+    tera = terastallized & (tera_type == move_type) & (tera_type != Type.STELLAR)
     matching_tera = tera & jnp.any(types == tera_type)
     stab = (jnp.any(types == move_type) | tera) & (move_type != Type.NONE)
-    adaptability = (ability == AbilityEnum.ADAPTABILITY) & stab
+    stellar_type = terastallized & (tera_type == Type.STELLAR)
+    # Stellar uses its own STAB path and skips ModifySTAB effects.
+    adaptability = (ability == AbilityEnum.ADAPTABILITY) & stab & ~stellar_type
     modifier = 6144 + 2048 * (matching_tera | adaptability) + 1024 * (matching_tera & adaptability)
-    return jnp.where(stab, modifier, 4096)
+    ordinary = jnp.where(stab, modifier, 4096)
+    stellar = stellar_type & stellar_boost
+    return jnp.where(stellar, jnp.where(stab, 8192, 4915), ordinary)
 
 
 def apply_burn_penalty(damage, status, ability, category, identifier):
@@ -407,7 +411,8 @@ def compute_damage_multipliers(
         weather, move, base_damage,
         is_crit, damage_roll,
         gravity_active=False, *,effectiveness=None, screen=False,
-        user_speed=1, target_speed=1, semi_damage_boost=False, stab_types=None) -> Array:
+        user_speed=1, target_speed=1, semi_damage_boost=False, stab_types=None,
+        stellar_boost=False) -> Array:
     """Apply weather, crit, random, STAB, types, burn and final modifiers.
 
     Critical hits, random rolls and type resistance truncate independently.
@@ -426,7 +431,7 @@ def compute_damage_multipliers(
     if stab_types is None:
         stab_types = attacker.type_list
     damage = apply_modifier(damage, stab_damage_modifier(stab_types,
-        attacker.tera_type, attacker.is_terastallized, attacker.ability, move.type))
+        attacker.tera_type, attacker.is_terastallized, attacker.ability, move.type, stellar_boost))
     damage = jnp.floor(damage * effectiveness).astype(jnp.int32)
     damage = apply_burn_penalty(damage, attacker.status, attacker.ability,
         move.move_type, move.identifier)

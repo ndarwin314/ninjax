@@ -202,6 +202,7 @@ Record machine-readable results (including failures) with:
 ```bash
 NINJAX_COMPONENT_REPORT=/tmp/ninjax-components.json \
   MPLCONFIGDIR=/tmp/ninjax-mpl .venv/bin/python -m pytest --run-jit -v \
+  --jax-compile-mode production --no-jax-compilation-cache \
   unit_tests/test_component_compilation.py \
   --junitxml=/tmp/ninjax-components.xml -o junit_family=legacy
 ```
@@ -420,7 +421,7 @@ Reproduce the battle checks with:
 
 ```bash
 MPLCONFIGDIR=/tmp/ninjax-mpl OMP_NUM_THREADS=1 \
-  .venv/bin/python -m pytest --run-jit -q unit_tests/test_curated.py \
+  .venv/bin/python -m pytest --jax-compile-mode production --run-jit -q unit_tests/test_curated.py \
   -k 'complete_curated_sandbox and abilities-and-items'
 ```
 
@@ -580,6 +581,60 @@ That pytest process peaked at 2,814.2 MiB RSS. Full-environment compiled
 check. Raw phase records and battle outcomes are in
 [compilation-narrow-inputs.json](compilation-narrow-inputs.json).
 
+## Testing and production compilation modes
+
+Pytest selects `--jax-compile-mode testing` by default and passes a 64 KiB
+small-while hoisting threshold to the CPU backend using `XLA_FLAGS`. On the
+profiled Population Bomb fixture, the threshold kept the large multi-hit loop
+out of hoisting, trading faster cold compilation for higher warmed latency.
+Use `--jax-compile-mode production` for production-equivalent validation and
+comparisons with the historical default-XLA profiles. Start each mode in a
+fresh process because XLA reads its flags during initialization.
+
+Production compilation uses the caller's environment and applies to
+standalone engine and profiling commands. Pytest preserves explicit CPU
+hoisting thresholds and flags-file settings supplied in `XLA_FLAGS` in both
+modes. In testing mode, it appends the threshold to other inline flags.
+Test subprocesses, including component checks, inherit the resulting
+`XLA_FLAGS`. The pytest header reports the selected mode and flags, and the
+profiler records its flags in the JSON start event.
+
+### Backend time with the testing threshold
+
+Fresh two-core CPU profiles on 2026-11-28 used JAX and jaxlib 0.12.1, disabled
+persistent caching, and enabled the 64 KiB threshold. The Population Bomb
+multi-hit fixture matched 238 eager leaves. The U-turn single-hit fixture
+matched 316. These columns record wall-clock spans on the compile thread.
+
+| Disjoint backend spans | Multi-hit | Single hit |
+| --- | ---: | ---: |
+| HLO passes through layout assignment | 10.13 s | 9.96 s |
+| HLO passes after layout assignment | 4.76 s | 3.82 s |
+| Runtime thunk emission and kernel collection | 4.51 s | 4.08 s |
+| CPU code generation | 5.15 s | 3.87 s |
+| Sharding removal | 0.94 s | 1.11 s |
+| Outside these trace spans | 5.75 s | 5.00 s |
+| Backend compile and load | 31.24 s | 27.84 s |
+
+The largest named HLO spans for multi-hit were the initial simplification
+pipeline (3.39 s), copy insertion (2.67 s), simplification after scatter
+expansion (2.06 s), and fusion (1.04 s). These spans are included in the HLO
+rows above. The two scatter expansion spans themselves totaled 0.36 s. The
+similar single-hit costs suggest the shared damaging-hit graph is a candidate
+for investigation. Each column is one sample, and the two targets use different
+fixtures and return different results.
+
+To reproduce the multi-hit timeline, run the following command from the repo
+root. Use `--target hit` and a separate profile directory for the comparison.
+
+```bash
+XLA_FLAGS=--xla_backend_extra_options=xla_cpu_small_while_loop_byte_threshold=65536 \
+  JAX_PLATFORMS=cpu OMP_NUM_THREADS=1 .venv/bin/python tools/profile_compile.py \
+  --target multi_hit --stage compile --check --cpu-count 2 \
+  --virtual-limit-mib 8192 --rss-limit-mib 4096 \
+  --profile-dir .profiling/multi-hit-testing-timeline
+```
+
 ## Automatic cache policy and cache-miss diagnostics
 
 `unit_tests/conftest.py` enables persistent caching before test collection and
@@ -598,7 +653,7 @@ Both commands accept `--jax-explain-cache-misses`, which enables
 separate from timing comparisons where logging overhead matters:
 
 ```bash
-.venv/bin/python -m pytest --run-jit --jax-explain-cache-misses -v \
+.venv/bin/python -m pytest --jax-compile-mode production --run-jit --jax-explain-cache-misses -v \
   unit_tests/test_curated.py -k 'complete_curated_sandbox and abilities-and-items' \
   --log-file=.profiling/cache-diagnostics/battles.log --log-file-level=WARNING
 

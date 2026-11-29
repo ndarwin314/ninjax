@@ -22,6 +22,16 @@ from ninjax.side.state import BattleState
 from ninjax.side.updates import conditional_add_boosts
 
 
+# These fields belong to action selection, switching, or turn progression.
+# Hit callbacks may read them, but only the outer action can change them.
+_HIT_LOOP_INVARIANT_FIELDS = (
+    'legal_action_mask', 'can_tera', 'revival_requested',
+    'entry_recovery', 'roster', 'turn_number', 'trick_room_duration',
+    'gravity_duration', 'magic_room_duration', 'wonder_room_duration',
+    'fairy_lock_turns', 'turn_type',
+)
+
+
 def do_damaging_move(key: chex.PRNGKey, state: BattleState, attacker_idx, move: Move, stat_index, boost_value) -> Tuple[chex.PRNGKey, BattleState]:
     """Resolve a damaging move and finalize it once.
 
@@ -67,15 +77,14 @@ def _check_multi_hit_accuracy(k, *, move, fields):
 
 def _apply_multi_hit(args, *, move, index, contributors, attacker_idx, beat_up):
     """Apply this hit at its indexed base power."""
-    key, state, total, hits = args
+    key, state, hits = args
     power = jnp.where(move.escalating_power, move.base_power * (index+1), move.base_power)
     contributor = contributors[jnp.minimum(index, 5)]
     base_attack = state.team.stat_table.base_stats[attacker_idx, contributor, StatEnum.ATTACK]
     power = jnp.where(beat_up, 5 + base_attack // 10, power)
     one = move.replace(base_power=power)
     key, state, _, _ = resolve_damaging_hit(key, state, attacker_idx, one, index)
-    # Hit records capture capped HP loss before on-hit healing.
-    return key, state, total + state.hit_results[index].damage, hits + 1
+    return key, state, hits + 1
 
 
 def _emit_multi_hit_miss(s, *, attacker_idx):
@@ -90,7 +99,7 @@ def _record_multi_hit_miss(s, *, index, attacker_idx):
 
 def _attempt_multi_hit(args, *, per_hit, index, move, beat_up, attacker_idx, contributors):
     """Check later-hit accuracy and apply its result."""
-    key, state, total, hits = args
+    key, state, hits = args
     # Read accuracy fields after the preceding hit, then roll only when needed.
     fields = accuracy_fields(state, attacker_idx, move)
     key, hit = jax.lax.cond(
@@ -99,7 +108,7 @@ def _attempt_multi_hit(args, *, per_hit, index, move, beat_up, attacker_idx, con
         _successful_check,
         key,
     )
-    key, state, total, hits = jax.lax.cond(
+    key, state, hits = jax.lax.cond(
         hit,
         partial(
             _apply_multi_hit,
@@ -110,7 +119,7 @@ def _attempt_multi_hit(args, *, per_hit, index, move, beat_up, attacker_idx, con
             beat_up=beat_up,
         ),
         _identity,
-        (key, state, total, hits),
+        (key, state, hits),
     )
     state = jax.lax.cond(~hit, partial(_emit_multi_hit_miss, attacker_idx=attacker_idx), _identity, state)
     state = jax.lax.cond(
@@ -119,18 +128,37 @@ def _attempt_multi_hit(args, *, per_hit, index, move, beat_up, attacker_idx, con
         _identity,
         state,
     )
-    return key, state, hit, total, hits
+    return key, state, hits
 
 
-def _stop_multi_hit(x):
-    """Stop subsequent hits while retaining total HP lost and hit count."""
-    return (x[0], x[1], jnp.bool_(False), x[2], x[3])
+def _hit_loop_state(state):
+    """Drop the fixed-shape move bank and invariant leaves from the scan carry."""
+    # None has no PyTree leaves. Hit callbacks always receive a restored state.
+    return state.replace(team=state.team.replace(moves=None),
+                         **dict.fromkeys(_HIT_LOOP_INVARIANT_FIELDS))
+
+
+def _restore_hit_loop_state(state, invariants):
+    """Restore per-move invariants with their original shapes and dtypes."""
+    move_bank, fields = invariants
+    return state.replace(team=state.team.replace(moves=move_bank), **fields)
+
+
+def _attempt_scan_hit(args, *, invariants, per_hit, index, move, beat_up, attacker_idx, contributors):
+    """Restore the full state for one hit, then return the mutable carry."""
+    key, state, hits = args
+    state = _restore_hit_loop_state(state, invariants)
+    key, state, hits = _attempt_multi_hit(
+        (key, state, hits), per_hit=per_hit, index=index, move=move,
+        beat_up=beat_up, attacker_idx=attacker_idx, contributors=contributors)
+    return key, _hit_loop_state(state), hits
 
 
 def _multi_hit_scan(
     carry,
     index,
     *,
+    invariants,
     attacker_idx,
     target_hits,
     move,
@@ -138,17 +166,19 @@ def _multi_hit_scan(
     per_hit,
     contributors,
 ):
-    """Execute at most one hit, retaining state when the move has stopped."""
-    key, state, alive, total, hits = carry
+    """Execute at most one hit, carrying only the mutable battle fields."""
+    key, state, hits = carry
     # Contact can induce sleep between hits; a move called by Sleep Talk
     # is allowed to continue while its user is asleep.
     awake = (index == 0) | (state.active_field('status', attacker_idx)[0] != Status.SLEEP) | state.volatile_status.called_move.sleep_talk_active[attacker_idx, 0]
     can_hit = (state.active_field('current_hp', attacker_idx)[0] > 0) & (state.active_field('current_hp', 1-attacker_idx)[0] > 0) & awake
-    valid = alive & (index < target_hits) & (((move.hit_rule[0] == HitRule.SINGLE) & ~beat_up) | can_hit)
+    # A missed or skipped attempt leaves the hit count behind the scan index.
+    valid = (index == hits) & (index < target_hits) & (((move.hit_rule[0] == HitRule.SINGLE) & ~beat_up) | can_hit)
     return jax.lax.cond(
         valid,
         partial(
-            _attempt_multi_hit,
+            _attempt_scan_hit,
+            invariants=invariants,
             per_hit=per_hit,
             index=index,
             move=move,
@@ -156,8 +186,8 @@ def _multi_hit_scan(
             attacker_idx=attacker_idx,
             contributors=contributors,
         ),
-        _stop_multi_hit,
-        (key, state, total, hits),
+        _identity,
+        carry,
     ), None
 
 
@@ -174,7 +204,7 @@ def _roll_self_effect(k, *, move):
 
 
 def resolve_multi_hit(key, state: BattleState, attacker_idx, move: Move):
-    """Resolve up to ten hits and finalize using their total actual HP loss."""
+    """Resolve up to ten hits with a reduced state carry, then finalize once."""
     ability = state.ability[attacker_idx, 0]
     item = state.active_field('item', attacker_idx)[0]
     defender = state.combat_active[1-attacker_idx]
@@ -195,9 +225,12 @@ def resolve_multi_hit(key, state: BattleState, attacker_idx, move: Move):
     target_hits = jnp.where(beat_up, jnp.sum(eligible), target_hits)
     # Loaded Dice and Skill Link remove multiaccuracy in the pinned generation.
     per_hit = move.per_hit_accuracy[0] & (ability != AbilityEnum.SKILL_LINK) & (item != ItemEnum.LOADED_DICE)
-    (key, state, _, hp_lost, hits), _ = jax.lax.scan(
+    # Move-bank updates run outside this loop, including PP payment and switches.
+    invariants = (state.team.moves, {name: getattr(state, name) for name in _HIT_LOOP_INVARIANT_FIELDS})
+    (key, state, hits), _ = jax.lax.scan(
         partial(
             _multi_hit_scan,
+            invariants=invariants,
             attacker_idx=attacker_idx,
             target_hits=target_hits,
             move=move,
@@ -205,9 +238,13 @@ def resolve_multi_hit(key, state: BattleState, attacker_idx, move: Move):
             per_hit=per_hit,
             contributors=contributors,
         ),
-        (key, state, jnp.bool_(True), jnp.int32(0), jnp.int32(0)),
+        (key, _hit_loop_state(state), jnp.int32(0)),
         jnp.arange(10),
     )
+    state = _restore_hit_loop_state(state, invariants)
+    # Only this move's contiguous successful prefix counts toward recoil.
+    damage = state.hit_results[:].damage
+    hp_lost = jnp.sum(jnp.where(jnp.arange(damage.size) < hits, damage, 0), dtype=jnp.int32)
     # Scale Shot (Showdown move ID 799) lowers Defense and raises Speed after hitting.
     state = jax.lax.cond(
         (move.identifier[0] == 799) & (hits > 0) & (state.active_field('current_hp', attacker_idx)[0] > 0),

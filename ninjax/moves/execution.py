@@ -3,7 +3,7 @@
 State and PRNG keys remain explicit; callbacks are module-level pure functions.
 """
 
-from functools import partial
+from functools import lru_cache, partial
 from typing import Tuple
 
 import chex
@@ -23,7 +23,7 @@ from ninjax.moves.properties import effective_move
 from ninjax.moves.routing import _apply_move_effects, move_misses
 from ninjax.records.events import Cause, EventKind, emit
 from ninjax.records.hits import HitOutcome, HitResults, record_hit
-from ninjax.restrictions import move_blocked_at_execution
+from ninjax.restrictions import gravity_blocks_move, move_blocked_at_execution
 from ninjax.side.faint_effects import clear_destiny_bond, direct_faint
 from ninjax.side.form_effects import catch_gulp_missile
 from ninjax.side.item_effects import consume, held_item_active
@@ -31,6 +31,8 @@ from ninjax.side.property_effects import _pack_bank, _unpack_bank
 from ninjax.side.queries import effective_weather, is_choice_item
 from ninjax.side.state import BattleState
 from ninjax.side.updates import add_boosts, update_active_fields
+from ninjax.teams.construction import CATALOGUE, make_move
+from ninjax.moves.support import SUPPORTED_MOVES
 
 
 def _successful_check(k):
@@ -153,7 +155,9 @@ def _prepare_move_use(key, state: BattleState, attacker_index, move_index):
     v = state.volatile_status
     state = state.replace(volatile_status=v.replace(
         move_history=v.move_history.replace(last_move_id=v.move_history.last_move_id.at[attacker_index, 0].set(move.identifier[0])),
-        called_move=v.called_move.replace(called_move_id=v.called_move.called_move_id.at[attacker_index, 0].set(0))))
+        called_move=v.called_move.replace(
+            called_move_id=v.called_move.called_move_id.at[attacker_index, 0].set(0),
+            continuation_slot=v.called_move.continuation_slot.at[attacker_index, 0].set(-1))))
 
     state = state.replace(
         hit_results=HitResults.empty(),
@@ -260,8 +264,10 @@ def dispatch_selected_move(key, state, attacker_index, move_index, continued=Fal
 
     # Releases and Struggle bypass initial failure/charge checks. Preserve
     # that priority before selecting Explosion or Electro Shot preparation.
-    called_blocked = v.called_move.sleep_talk_active[attacker_index, 0] & move_blocked_at_execution(
-        state, attacker_index, move, called=True)
+    called = (v.called_move.called_move_id[attacker_index, 0] != 0) & (
+        v.called_move.called_move_id[attacker_index, 0] == move.identifier[0])
+    called_blocked = called & (move_blocked_at_execution(state, attacker_index, move, called=True) |
+                               gravity_blocks_move(move.identifier[0], state.gravity_duration))
     branch = jnp.select(
         (continued | struggle, fake_fails | sucker_fails | called_blocked, explosion, charge_move),
         (0, 1, 2, 3), default=0)
@@ -357,7 +363,64 @@ def _use_selected_slot(k, s, p, i):
 
 def _remember_executed_move(state, move):
     """Retain the most recently attempted move independently of the move bank."""
-    return state.replace(last_executed_move=_pack_bank(move))
+    packed = _pack_bank(move)
+    return state.replace(last_executed_move=jnp.where(state.event_context.move_id == -1, 0, packed))
+
+
+@lru_cache(maxsize=1)
+def _metronome_pool():
+    """Pack the reviewed singles moves that the catalogue lets Metronome call."""
+    candidates = sorted((entry['num'], name) for name, entry in CATALOGUE.items()
+                        if name in SUPPORTED_MOVES and entry.get('flags', {}).get('metronome'))
+    return jnp.stack(tuple(_pack_bank(make_move(name)) for _, name in candidates))
+
+
+def _sample_called_move(key, state, *, reference):
+    """Draw a single packed Metronome choice with the battle key."""
+    # The catalogue is immutable host data. Its projection must happen outside
+    # the trace so JAX sees one constant array rather than hundreds of builders.
+    with jax.ensure_compile_time_eval():
+        choices = _metronome_pool()
+    key, sample = random.split(key)
+    index = random.randint(sample, (), 0, choices.shape[0])
+    return key, _unpack_bank(choices[index], reference)
+
+
+def _previous_called_move(key, state, *, reference):
+    """Read the previous move for Copycat without advancing the key."""
+    return key, _unpack_bank(state.last_executed_move, reference)
+
+
+def continuation_slot(state, player, identifier):
+    """Find a release in the user's own slot or its original caller slot."""
+    caller = state.volatile_status.called_move.continuation_slot[player, 0]
+    slots = state.active_move_field('identifier', player)[:, 0]
+    return jnp.where(caller >= 0, caller, jnp.argmax(slots == identifier)).astype(jnp.int32)
+
+
+def continuation_move(state, player, identifier, index):
+    """Read the retained called move for charging or repeating outside the bank."""
+    original = state.active_moves(player, index)
+    called = _unpack_bank(state.called_continuations[player], original)
+    eligible = ((state.volatile_status.called_move.continuation_slot[player, 0] >= 0) &
+                (identifier != 0) & (called.identifier[0] == identifier))
+    return jax.tree.map(partial(_choose_move_leaf, match=eligible), called, original)
+
+
+def _choose_move_leaf(called, original, *, match):
+    """Select a retained called-move leaf or the corresponding bank leaf."""
+    return jnp.where(match, called, original)
+
+
+def _remember_called_continuation(state, *, player, index, called):
+    """Keep a called move only while its charge or repeat remains active."""
+    v = state.volatile_status
+    c = v.continuation
+    ident = called.identifier[0]
+    active = (c.charging_move_id[player, 0] == ident) | (c.locked.move_id[player, 0] == ident)
+    return state.replace(called_continuations=state.called_continuations.at[player].set(_pack_bank(called)),
+        volatile_status=v.replace(called_move=v.called_move.replace(
+            continuation_slot=v.called_move.continuation_slot.at[player, 0].set(jnp.where(active, index, -1)))))
 
 
 def _replace_move_slot(bank, move, *, player, slot, index):
@@ -382,15 +445,21 @@ def _restore_sleep_talk_context(s, *, old_move, player, old_override):
                 encore_overridden=v.queued_move.encore_overridden.at[player, 0].set(old_override))))
 
 
-def _install_copycat(state, *, player, index, called):
+def _install_called_move(state, *, player, index, called, continued):
     """Temporarily install the selected previous move for the shared dispatch."""
     slot = state.active_index[player, 0]
     moves = jax.tree.map(partial(_replace_move_slot, player=player, slot=slot, index=index),
                          state.team.moves, called)
     state = state.replace(team=state.team.replace(moves=moves),
         event_context=state.event_context.replace(move_id=called.identifier[0]))
-    state = prepare_type_change(state, player, effective_move(state, player, called))
-    return emit(state, EventKind.MOVE, player, detail=called.identifier[0])
+    v = state.volatile_status
+    state = state.replace(volatile_status=v.replace(
+        called_move=v.called_move.replace(called_move_id=v.called_move.called_move_id.at[player, 0].set(called.identifier[0])),
+        queued_move=v.queued_move.replace(encore_overridden=v.queued_move.encore_overridden.at[player, 0].set(True))))
+    # The release has already announced the move and must not run Protean twice.
+    state = jax.lax.cond(continued, _identity,
+        partial(_prepare_move_type_change, attacker_index=player, move=called), state)
+    return emit(state, EventKind.MOVE, player, detail=called.identifier[0], enabled=~jnp.asarray(continued))
 
 
 def _restore_copycat(state, *, player, slot, index, original, identifier, old_move):
@@ -409,37 +478,54 @@ def _execute_selected_or_called_move(key, state, player, move_index, sleep_talk,
     key, state, selected, ready = jax.lax.cond(sleep_talk, _prepare_sleep_talk,
         _use_selected_slot, key, state, player, move_index)
     original = state.active_moves(player, selected)
-    copycat = (original.identifier[0] == 383) & original.implemented[0]
-    called = _unpack_bank(state.last_executed_move, original)
+    selected_now = ~jnp.asarray(continued) & (old_move != -1) & original.implemented[0]
+    copycat = selected_now & (original.identifier[0] == 383)
+    metronome = selected_now & (original.identifier[0] == 118)
+    key, candidate = jax.lax.cond(metronome & ready, partial(_sample_called_move, reference=original),
+        partial(_previous_called_move, reference=original), key, state)
+    bound = jnp.asarray(continued) & (state.volatile_status.called_move.continuation_slot[player, 0] >= 0)
+    called = jax.lax.cond(bound, partial(_unpack_bound_move, reference=original), _identity_move,
+                          state.called_continuations[player], candidate)
     allowed = ((called.identifier[0] > 0) & called.implemented[0] &
-               ((called.move_flags[0] & MoveFlags.FAIL_COPYCAT) == 0) &
-               (called.identifier[0] != 383))
-    install = ready & copycat & allowed
-    failed = ready & copycat & ~allowed
+               (metronome | ((called.move_flags[0] & MoveFlags.FAIL_COPYCAT) == 0)))
+    install = ready & (bound | ((copycat | metronome) & allowed))
+    failed = ready & (copycat | metronome) & ~allowed
     slot = state.active_index[player, 0]
-    state = jax.lax.cond(failed, partial(_record_copycat_failure, player=player), _identity, state)
+    state = jax.lax.cond(failed, partial(_record_call_failure, player=player, identifier=original.identifier[0]), _identity, state)
     state = jax.lax.cond(install,
-        partial(_install_copycat, player=player, index=selected, called=called), _identity, state)
+        partial(_install_called_move, player=player, index=selected, called=called, continued=continued), _identity, state)
     active_move = state.active_moves(player, selected)
-    state = jax.lax.cond(ready & ~failed, partial(_remember_executed_move, move=active_move),
-                         _identity, state)
+    remembered = jax.tree.map(partial(_choose_move_leaf, match=ready), active_move, state.active_moves(player, move_index))
+    state = _remember_executed_move(state, move=remembered)
     key, state = jax.lax.cond(ready & ~failed,
         partial(dispatch_selected_move, continued=continued), _unchanged_selected_move,
         key, state, player, selected)
+    state = jax.lax.cond(install, partial(_remember_called_continuation, player=player,
+        index=selected, called=called), _identity, state)
     state = jax.lax.cond(install,
         partial(_restore_copycat, player=player, slot=slot, index=selected,
                 original=original, identifier=called.identifier[0], old_move=old_move),
         _identity, state)
     return key, jax.lax.cond(
-        sleep_talk & ready,
+        (sleep_talk & ready) | install,
         partial(_restore_sleep_talk_context, old_move=old_move, player=player, old_override=old_override),
         _identity, state)
 
 
-def _record_copycat_failure(state, *, player):
+def _identity_move(data, candidate):
+    """Keep the freshly chosen move when no forced call remains."""
+    return candidate
+
+
+def _unpack_bound_move(data, candidate, *, reference):
+    """Decode the stored move in the caller slot's leaf layout."""
+    return _unpack_bank(data, reference)
+
+
+def _record_call_failure(state, *, player, identifier):
     """Mark an attempt that has no eligible move in global history."""
     state = record_hit(state, 0, player, HitOutcome.FAILED)
-    return emit(state, EventKind.MOVE_FAILED, player, detail=383)
+    return emit(state, EventKind.MOVE_FAILED, player, detail=identifier)
 
 
 def execute_sleep_talk(key, state, player, move_index):

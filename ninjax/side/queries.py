@@ -142,7 +142,9 @@ def item_transfer_allowed(species, form, item):
     item = jnp.asarray(item).reshape(())
     known = jnp.any(item == jnp.array([int(value) for value in I], jnp.int32))
     ogerpon = (species == 1017) | jnp.any(form == jnp.array([
-        FormEnum.OGERPON_WELLSPRING, FormEnum.OGERPON_HEARTHFLAME, FormEnum.OGERPON_CORNERSTONE]))
+        FormEnum.OGERPON_WELLSPRING, FormEnum.OGERPON_HEARTHFLAME, FormEnum.OGERPON_CORNERSTONE,
+        FormEnum.OGERPON_WELLSPRING_TERA, FormEnum.OGERPON_HEARTHFLAME_TERA,
+        FormEnum.OGERPON_CORNERSTONE_TERA]))
     mask = (item == I.WELLSPRING_MASK) | (item == I.HEARTHFLAME_MASK) | (item == I.CORNERSTONE_MASK)
     # Plates cannot move from or onto an Arceus, including inactive forms.
     arceus_plate = (species == 493) & (plate_type(item) != Type.NONE)

@@ -5,6 +5,7 @@ import pytest
 
 from ninjax.enums.abilities import AbilityEnum as A
 from ninjax.enums.items import ItemEnum as I
+from ninjax.enums.moves import HitRule
 from ninjax.moves.multi_hit import resolve_multi_hit, sample_hit_count
 from ninjax.teams.construction import make_move
 from unit_tests.test_battle import neutral_type
@@ -14,19 +15,19 @@ def test_counts_distribution_and_modifiers():
     """Check Gen 9 hit distributions and hit-count modifiers."""
     keys = jax.random.split(jax.random.key(9), 20000)
     draw = jax.jit(jax.vmap(sample_hit_count, in_axes=(0, None, None, None)))
-    _, single = draw(keys, 1, A.NONE, I.NONE)
+    _, single = draw(keys, HitRule.SINGLE, A.NONE, I.NONE)
     assert jnp.all(single == 1)
-    _, values = draw(keys, 2, A.NONE, I.NONE)
+    _, values = draw(keys, HitRule.TWO_TO_FIVE, A.NONE, I.NONE)
     frequencies = jnp.bincount(values, length=6) / values.size
     assert jnp.all(jnp.abs(frequencies[2:6] - jnp.array([.35, .35, .15, .15])) < .015)
-    _, dice = draw(keys, 2, A.NONE, I.LOADED_DICE)
+    _, dice = draw(keys, HitRule.TWO_TO_FIVE, A.NONE, I.LOADED_DICE)
     assert jnp.all((dice == 4) | (dice == 5))
     assert .48 < jnp.mean(dice == 4) < .52
-    _, linked = draw(keys, 2, A.SKILL_LINK, I.NONE)
+    _, linked = draw(keys, HitRule.TWO_TO_FIVE, A.SKILL_LINK, I.NONE)
     assert jnp.all(linked == 5)
-    _, population = draw(keys, 4, A.NONE, I.LOADED_DICE)
+    _, population = draw(keys, HitRule.POPULATION_BOMB, A.NONE, I.LOADED_DICE)
     assert jnp.min(population) == 4 and jnp.max(population) == 10
-    _, fixed = draw(keys, 3, A.SKILL_LINK, I.LOADED_DICE)
+    _, fixed = draw(keys, HitRule.FIXED_THREE, A.SKILL_LINK, I.LOADED_DICE)
     assert jnp.all(fixed == 3)
 
 

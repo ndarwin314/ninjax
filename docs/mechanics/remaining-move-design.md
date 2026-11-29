@@ -11,9 +11,9 @@ the chosen dedicated-field approach.
 
 ## Current coverage contract
 
-The catalogue contains **685 moves**, including **619** with represented singles
-effects and **66** unavailable or unreviewed. The pinned random-battle inventory
-has **330 of 348** moves supported, leaving **18** gaps.
+The catalogue contains **685 moves**, including **625** with represented singles
+effects and **60** unavailable or unreviewed. The pinned random-battle inventory
+has **332 of 348** moves supported, leaving **16** gaps.
 These are implementation counts, not exhaustive interaction-parity counts.
 
 The current inventory includes Judgment, Freeze-Dry and Flying Press, as well as
@@ -22,7 +22,7 @@ charge moves and six semi-invulnerable charge moves. The curated item loader
 supports all 17 typed Plates.
 All catalogue moves with `selfSwitch` or `forceSwitch` are supported for singles.
 Healing Wish, Lunar Dance and Revival Blessing are also supported. Sky Drop
-still needs a charge continuation that carries another Pokémon.
+belongs to a historical ruleset and requires a continuation that carries its target.
 
 ### Review of partially wired moves
 
@@ -84,8 +84,9 @@ sections retain their separate projection and sampling scopes. Existing
 historical batch counts in other design documents describe those earlier runs.
 
 Plate, Fling and represented berry effects respect effective Klutz and the
-Magic Room and Embargo timers. The Magic Room and Embargo moves and some
-other held-item suppression checks remain unimplemented.
+Magic Room and Embargo timers. Magic Room starts, toggles and expires through
+the shared field-condition path. Embargo is a historical move. Some held-item
+effects still need suppression checks. [Held-item design](remaining-item-design.md)
 
 To enable a move, review its complete primary effect and metadata against the
 execution path, add any required mechanics and focused regressions, then add its
@@ -169,7 +170,8 @@ surviving frozen target after secondary effects when the hit reaches it.
 
 Freeze-Dry and Flying Press use shared move-aware effectiveness rules, and
 Seismic Toss shares level-based damage with Night Shade. Wish uses a delayed
-position effect. Future Sight and Doom Desire need delayed attack payloads.
+position effect. Future Sight and Doom Desire store a position-owned payload
+with the original source slot and resolve in the field phase.
 Transformations, richer battle history and doubles target resolution remain
 architectural work as described below.
 
@@ -263,7 +265,7 @@ boundary. The transformation row describes work that still needs a consumer.
 | Weather damage exception | Hydro Steam | **Implemented.** `apply_weather_damage` boosts Hydro Steam by 1.5 in sun and applies the ordinary Water boost in rain. Both use weather-stage rounding. |
 | Category selection | Photon Geyser, Shell Side Arm | `properties.resolve_move_category` sets category, stat selectors and conditional contact together. Both moves are supported. |
 | Ability bypass | Moongeist Beam, Photon Geyser, Sunsteel Strike | Move metadata bypasses represented breakable abilities during accuracy, damage and hit reactions. Ability Shield preserves the holder's ability while the item is active. |
-| Transformation-dependent type/category | Tera Blast, Tera Starstorm | **New** `properties.transformed_move_type(type_rule, default_type, tera_type, is_terastallized, form)` integrates through `_override_type`. Extend `resolve_move_category` for Tera Blast and use **new** `properties.transformation_move_properties(move, tera_type, is_terastallized, form)` for power, target and self-effect changes. Implement these only with the transformation lifecycle and eligibility checks; the existing type/category fields do not unlock complete moves. |
+| Transformation-dependent type/category | Tera Blast, Tera Starstorm | `properties` resolves type, power and self effects from Tera state and form. `routing` uses staged attacking stats to choose the category before checking the hit. |
 
 ### Hit preparation and damage orchestration
 
@@ -369,21 +371,21 @@ has its mechanics, focused tests and support-inventory entry.
 | [Damage, action and team history](#damage-action-and-team-history) | Retaliation, per-turn damage and stat loss, cumulative received hits and cumulative faints have separate records. |
 | [Custom stats, healing and costs](#custom-stats-healing-and-costs) | Belly Drum, Stockpile and its consumers, Strength Sap and weather-based healing use shared stage and HP helpers. |
 | [Field and accuracy conditions](#field-and-accuracy-conditions) | Gravity, Magic Room, Wonder Room, Mist, Safeguard, Magnet Rise, Lock-On and Focus Energy attach to the field, side or active Pokémon. |
-| [Ordinary-type Terastallization](#transformations) | Typed singles actions can declare Tera. The engine tracks the side allowance, defensive type, original offensive types and Tera Blast. |
+| [Delayed attacks](#delayed-effects) | Future Sight and Doom Desire hit the current occupant of the target position and attribute the hit to the original caster. |
+| [Illusion](#ability-type-form-and-moveset-mutation) | The opponent sees the apparent slot and its public activity. Combat state and the owner's view use the real slot. |
+| [Called moves](#calls-and-queue-manipulation) | Copycat reads global move history, Metronome samples a reviewed pool, and Instruct queues the target's previous move. |
+| [Terastallization](#transformations) | Typed singles actions support ordinary and Stellar Tera, mask-specific Ogerpon forms, and Terapagos-Stellar with Tera Starstorm. |
 
-### Remaining architecture families
+### Deferred architecture families
 
 The examples below are unavailable or partial; the report is the full inventory.
 Some moves need several of these capabilities.
 
 | Missing support | Example moves | Required extension |
 | --- | --- | --- |
-| [Delayed effects](#delayed-effects) | Future Sight, Doom Desire | Position-owned attack payloads with the original caster's attribution. |
 | [Carried-target continuations](#preparation-and-semi-invulnerability) | Sky Drop | Bind the carrier and carried Pokémon for a historical ruleset. |
-| [Presentation and form interactions](#ability-type-form-and-moveset-mutation) | Illusion, Terastallized forms | Add disguise-aware opponent observations and connect form interactions to the transformation lifecycle. |
-| [Calls and queue manipulation](#calls-and-queue-manipulation) | Metronome, Copycat, Instruct, After You, Quash | Complete caller-specific eligibility, PP and continuation handling. After You and Quash require the doubles queue. |
+| [Doubles turn order](#calls-and-queue-manipulation) | After You, Quash | Reorder unexecuted actions by active position. |
 | [Doubles targeting/combinations](#doubles-targeting-and-combinations) | Follow Me, Rage Powder, Ally Switch, Helping Hand, Dragon Darts, pledges | Target coordinates, redirection, spread plans, per-active queues and combinations. |
-| [Advanced transformations](#transformations) | Tera Starstorm | Add Stellar and species-specific Tera form lifecycles. |
 
 Use the outlines below as implementation slices. Each slice identifies where to
 store state, when to apply the effect, and what to verify before updating the
@@ -441,9 +443,11 @@ effect can be represented there.
 - Wish follows the active position and heals the next turn using half the
   caster's maximum HP at the time of the move. Yawn stays on the target and
   checks live sleep immunity when its timer expires.
-- Future Sight and Doom Desire still need a target position, a source
-  reference and a delayed attack resolver that reuses hit and faint handling.
-  Verify switches on either side, duplicate scheduling and source replacement.
+- Future Sight and Doom Desire store one move ID, timer and source party slot
+  per target position. The order-three field callback resolves against the
+  current target, uses the source's current active or benched stats, and
+  applies HP, Substitute and faint attribution through shared rules. Further
+  parity checks cover specialized hit callbacks and Tera interactions.
 
 #### Restrictions and prerequisites
 
@@ -568,9 +572,10 @@ effect can be represented there.
   Ice Face, Shields Down, Zero to Hero and Tera Shift use the lifetime of their
   own form rules. Plates set Multitype typing. Griseous Core, Adamant Crystal,
   Lustrous Globe, Rusted Sword and Rusted Shield apply the matching bound forms.
-- Illusion and player-selected transformations still need their own lifecycle
-  and disclosure rules. Move and ability metadata outside the current catalogue
-  may need additional rules for other generations.
+- Illusion chooses the last living teammate in the current party order.
+  Event snapshots retain the appearance used when the event was emitted. A
+  damaging hit to the Pokémon reveals it and moves observed move IDs to its
+  real slot. A Substitute can absorb the hit and preserve the disguise.
 
 #### Custom stats, healing and costs
 
@@ -610,10 +615,13 @@ state.
 
 #### Calls and queue manipulation
 
-- Build called moves on a shared execution entry point with explicit caller,
-  selected move, PP policy, targeting and recursion limits. Resolve Metronome
-  from a reviewed eligibility pool, Copycat from move history, and Instruct
-  from the affected actor's eligible prior action.
+- Copycat and Metronome spend the caller's PP and execute through the shared
+  dispatcher. Global move history supplies Copycat. Metronome samples from
+  the reviewed singles moves flagged as callable. A charged or locked called
+  move retains its metadata and caller slot until the continuation ends.
+- Instruct binds its repeat to the target's active party slot. The scheduler
+  inserts it before the next ordinary action, spends the target move's PP and
+  rechecks PP when the ordinary action executes.
 - Keep queue edits in `battle.scheduler`. After You and Quash should change
   the order of pending actions while preserving actor identity and the
   execution cursor. Upper Hand and Thunderclap share a queued-attack
@@ -639,8 +647,12 @@ state.
   The transformed Pokémon retains its original offensive typing for STAB
   and uses its Tera type for defense. Tera Blast uses the Tera type and the
   better staged attacking stat after transformation.
-- Stellar typing, species-specific Tera forms and Tera Starstorm remain open.
-  Mega, Z-Move and Dynamax need their own ruleset support.
+- Stellar keeps the Pokémon's defensive typing and grants a per-type
+  offensive bonus. Stellar Tera Blast has 100 base power and lowers both
+  attacking stats. Ogerpon's mask determines its Tera type, form and Embody
+  Aspect. Terapagos-Stellar keeps its offensive bonuses, clears weather and
+  terrain on activation, and uses Stellar Tera Starstorm. Mega, Z-Move and
+  Dynamax need their own ruleset support.
 
 Supported means the represented singles effect exists. Known cross-cutting
 gaps include status-failure classification, residual ordering, ability/item

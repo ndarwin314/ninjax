@@ -27,6 +27,7 @@ from ninjax.pokemon import Pokemon
 from ninjax.records.events import EventBuffer
 from ninjax.restrictions import active_restriction_mask
 from ninjax.side.item_effects import refresh_paradox
+from ninjax.side.illusion import start_illusion, switch_party_order
 from ninjax.side.queries import is_choice_item
 from ninjax.side.state import BattleState
 from ninjax.side.trapping import voluntary_switch_blocked
@@ -214,10 +215,16 @@ class Battle(Environment):
         """Resolve initial abilities in speed order, including team preview starts."""
 
 
-        first, second = action_order(state.key, state.battle, jnp.zeros(2, jnp.int32))
-        battle = swap_is_alive(state.battle, first)
+        battle = state.battle
+        for player in (0, 1):
+            battle = switch_party_order(battle, player, battle.active_index[player, 0])
+            battle = start_illusion(battle, player)
+        shown = jnp.where(battle.illusion_slot >= 0, battle.illusion_slot, battle.active_index[:, 0])
+        revealed = jnp.zeros_like(state.revealed).at[jnp.arange(2), shown].set(True)
+        first, second = action_order(state.key, battle, jnp.zeros(2, jnp.int32))
+        battle = swap_is_alive(battle, first)
         battle = swap_is_alive(battle, second)
-        return state.replace(battle=refresh_paradox(battle))
+        return state.replace(battle=refresh_paradox(battle), revealed=revealed)
 
     def step(self, state: EpisodeState, action: chex.Array | BattleAction) -> tuple[EpisodeState, TimeStep[Observation]]:
         """Validate indexed actions and advance the symmetric battle scheduler."""

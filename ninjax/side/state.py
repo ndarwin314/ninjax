@@ -19,6 +19,7 @@ from ninjax.enums.pokemon import FormEnum, StatEnum, Status, Type
 from ninjax.item_rules import ability_shield_active, item_is_suppressed, plate_type
 from ninjax.pokemon import Pokemon
 from ninjax.records.battle_history import DamageHistory
+from ninjax.records.delayed import DelayedAttacks
 from ninjax.records.events import EventBuffer
 from ninjax.records.hits import HitResults
 from ninjax.side.queries import (
@@ -65,6 +66,11 @@ def _effective_abilities(ability, hp, item, magic_room, embargo, acid, transform
 def _negative_ones(shape, dtype):
     """Create negative sentinel arrays when a new battle state is constructed."""
     return -jnp.ones(shape, dtype=dtype)
+
+
+def _initial_party_order():
+    """Map the active position and five bench positions to stable team slots."""
+    return jnp.broadcast_to(jnp.arange(6, dtype=jnp.int32), (2, 6))
 
 
 def _initial_boosts():
@@ -226,6 +232,7 @@ class CalledMove(struct.PyTreeNode):
     sleep_talk_active: Array = field(default_factory=partial(jnp.zeros, (2, 1), dtype=jnp.bool_))
     sleep_talk_succeeded: Array = field(default_factory=partial(jnp.zeros, (2, 1), dtype=jnp.bool_))
     called_move_id: Array = field(default_factory=partial(jnp.zeros, (2, 1), dtype=jnp.int32))
+    continuation_slot: Array = field(default_factory=partial(_negative_ones, (2, 1), dtype=jnp.int32))
 
 
 class ActiveProperties(struct.PyTreeNode):
@@ -273,6 +280,7 @@ class VolatileStatus(struct.PyTreeNode):
     lock_on_turns: Array = field(default_factory=partial(jnp.zeros, (2, 1), dtype=jnp.int32))
     lock_on_target_slot: Array = field(default_factory=partial(_negative_ones, (2, 1), dtype=jnp.int32))
     defense_curl: Array = field(default_factory=partial(jnp.zeros, (2, 1), dtype=jnp.bool_))
+    stellar_move_boost: Array = field(default_factory=partial(jnp.zeros, (2, 1), dtype=jnp.bool_))
 
     def __getitem__(self, idx):
         """Select one side of every volatile-state leaf (deprecated)."""
@@ -338,6 +346,14 @@ class EventContext(struct.PyTreeNode):
     move_id: Array = field(default_factory=partial(jnp.int32, 0))
 
 
+class InstructRequest(struct.PyTreeNode):
+    """An immediate follow-up action bound to its actual actor and move slot."""
+
+    player: Array = field(default_factory=partial(jnp.int32, -1))
+    slot: Array = field(default_factory=partial(jnp.int32, -1))
+    move_index: Array = field(default_factory=partial(jnp.int32, -1))
+
+
 class BattleState(struct.PyTreeNode):
     """State for one singles battle, without an outer environment batch axis.
 
@@ -356,16 +372,25 @@ class BattleState(struct.PyTreeNode):
     # Original move banks of the two active slots while their moves are copied.
     original_moves: Array | None = None
     last_executed_move: Array | None = None
+    called_continuations: Array | None = None
     hazards: Hazards = field(default_factory=Hazards)
     side_conditions: SideConditions = field(default_factory=SideConditions)
     side_protection: SideProtection = field(default_factory=SideProtection)
     slot_residuals: SlotResiduals = field(default_factory=SlotResiduals)
+    delayed_attacks: DelayedAttacks = field(default_factory=DelayedAttacks)
     pending_faints: PendingFaints = field(default_factory=PendingFaints)
     event_context: EventContext = field(default_factory=EventContext)
+    instruct_request: InstructRequest = field(default_factory=InstructRequest)
     # Publicly revealed held items by owner and team slot; -1 means unknown.
     known_items: Array = field(default_factory=partial(_negative_ones, (2, 6), dtype=jnp.int32))
     # Public current ability knowledge; cleared when a temporary change ends.
     known_abilities: Array = field(default_factory=partial(_negative_ones, (2, 6), dtype=jnp.int32))
+    # Opponent presentation is separate from the actual team and active slot.
+    party_order: Array = field(default_factory=_initial_party_order)
+    illusion_slot: Array = field(default_factory=partial(_negative_ones, (2,), dtype=jnp.int32))
+    illusion_broken: Array = field(default_factory=partial(jnp.zeros, (2, 6), dtype=jnp.bool_))
+    public_move_ids: Array = field(default_factory=partial(jnp.zeros, (2, 6, 4), dtype=jnp.int32))
+    illusion_move_ids: Array = field(default_factory=partial(jnp.zeros, (2, 4), dtype=jnp.int32))
     events: EventBuffer = field(default_factory=EventBuffer.empty)
     hit_results: HitResults = field(default_factory=HitResults.empty)
     damage_history: DamageHistory = field(default_factory=DamageHistory)
@@ -376,6 +401,8 @@ class BattleState(struct.PyTreeNode):
     boosts: StatBoosts = field(default_factory=_initial_boosts)
     legal_action_mask: Array = field(default_factory=partial(jnp.ones, (2, 15), dtype=jnp.bool_))
     can_tera: Array = field(default_factory=partial(jnp.ones, (2, 1), dtype=jnp.bool_))
+    # Stellar's per-type bonus persists across switch-outs for each Pokémon.
+    stellar_used: Array = field(default_factory=partial(jnp.zeros, (2, 6, 19), dtype=jnp.bool_))
     switch_requested: Array = field(default_factory=partial(jnp.zeros, 2, dtype=jnp.bool_))
     revival_requested: Array = field(default_factory=partial(jnp.zeros, 2, dtype=jnp.bool_))
     # Pending EntryRecovery flags by active position, including application order.
@@ -412,6 +439,8 @@ class BattleState(struct.PyTreeNode):
             object.__setattr__(self, 'original_moves', jnp.zeros((2, width), jnp.int32))
         if self.last_executed_move is None:
             object.__setattr__(self, 'last_executed_move', jnp.zeros(self.original_moves.shape[-1] // 4, jnp.int32))
+        if self.called_continuations is None:
+            object.__setattr__(self, 'called_continuations', jnp.zeros((2, self.last_executed_move.size), jnp.int32))
 
     def __getitem__(self, idx):
         """Select side-indexed fields while retaining shared field values (deprecated).
@@ -566,7 +595,7 @@ class BattleState(struct.PyTreeNode):
             types = jnp.concatenate((types, extra), axis=-1)
         if not ignore_tera:
             tera = self.active_field('tera_type', player)
-            transformed = self.active_field('is_terastallized', player) & (tera != Type.NONE)
+            transformed = self.active_field('is_terastallized', player) & (tera != Type.NONE) & (tera != Type.STELLAR)
             types = jnp.where(transformed, jnp.zeros_like(types).at[..., 0].set(tera[..., 0]), types)
         return types
 

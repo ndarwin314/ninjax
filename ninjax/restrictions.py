@@ -113,7 +113,7 @@ def resolve_move(move_ids, move_types, current_pp, index, *, disabled_move_id,
     identifier = move_ids[index]
     blocked = ((disable_turns > 0) & (identifier == disabled_move_id)) | (
         (taunt_turns > 0) & (move_types[index] == MoveType.STATUS))
-    blocked |= gravity_blocks_move(identifier, gravity_duration)
+    blocked |= (current_pp[index] <= 0) | gravity_blocks_move(identifier, gravity_duration)
     return index, blocked
 
 

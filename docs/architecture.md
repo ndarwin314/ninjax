@@ -13,10 +13,12 @@ dimension is internal to a single battle. Batching adds a separate outer axis.
    and legal-action masks.
 2. The scheduler orders committed choices by priority and effective Speed,
    binding each action to its original active slot. Actors that faint or leave
-   their slots lose their queued actions.
+   their slots lose their queued actions. Instruct inserts a slot-bound repeat
+   before the next committed choice.
 3. Actions run switch or move mechanics. A pivot or revival request pauses the
    queue for a separate decision. Resolution resumes from the saved cursor.
-4. The field phase applies end-of-turn effects once the queued actions finish.
+4. The field phase resolves position-owned delayed hits and other end-of-turn
+   effects once the queued actions finish.
    The environment exposes any required replacements, then builds the next
    player-relative observation and determines the episode outcome.
 

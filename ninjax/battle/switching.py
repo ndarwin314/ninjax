@@ -27,6 +27,7 @@ from ninjax.side.queries import ability_against_move
 from ninjax.side.trapping import clear_source_linked
 from ninjax.side.stat_effects import conditional_reduce_boosts
 from ninjax.side.state import BattleState
+from ninjax.side.illusion import apparent_slot, start_illusion, switch_party_order
 from ninjax.side.status_effects import set_status
 from ninjax.side.updates import (
     add_boosts,
@@ -284,7 +285,16 @@ def swap_out(
             source=jnp.asarray(side_idx, jnp.int32),
             move_id=jnp.int32(0),
             cause=jnp.int32(Cause.SWITCH)))
-    state = emit(state, EventKind.SWITCH, side_idx, before=state.active_index[side_idx, 0], after=new_active)
+    # Capture the incoming appearance before the actual slot changes, so a
+    # switch event never exposes an Illusion user's party slot to its opponent.
+    # Incoming ability identity must be evaluated after departure volatiles
+    # clear. In particular, a temporary outgoing ability cannot carry over.
+    incoming = clear_volatile_status(state, side_idx)
+    incoming = incoming.replace(active_index=incoming.active_index.at[side_idx, 0].set(new_active))
+    incoming = switch_party_order(incoming, side_idx, new_active)
+    incoming = start_illusion(incoming, side_idx)
+    state = emit(state, EventKind.SWITCH, side_idx, before=state.active_index[side_idx, 0], after=new_active,
+                 apparent_after=apparent_slot(incoming, side_idx))
     outgoing = state.active[side_idx]
     other_ability = state.ability[1-side_idx, 0]
     prior = state.volatile_status
@@ -320,6 +330,8 @@ def swap_out(
     # independent and remains with the Pokémon for the rest of the battle.
     state = state.replace(active_index=active, toxic_counter=toxic_counter,
         used_move_ids=state.used_move_ids.at[side_idx, new_active].set(0))
+    state = switch_party_order(state, side_idx, new_active)
+    state = start_illusion(state, side_idx)
     state = jax.lax.cond(carry_trick, partial(pass_power_trick, player=side_idx), _identity, state)
     state, _ = suppress_ability(state, side_idx, carry_acid)
     state = resume_ability(state, 1-side_idx, other_ability)

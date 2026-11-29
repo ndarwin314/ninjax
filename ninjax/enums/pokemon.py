@@ -28,6 +28,11 @@ class FormEnum(JaxEnum):
     PALKIA_ORIGIN = 18
     ZACIAN_CROWNED = 19
     ZAMAZENTA_CROWNED = 20
+    OGERPON_TEAL_TERA = 21
+    OGERPON_WELLSPRING_TERA = 22
+    OGERPON_HEARTHFLAME_TERA = 23
+    OGERPON_CORNERSTONE_TERA = 24
+    TERAPAGOS_STELLAR = 25
 
 
 class Type(JaxEnum):
@@ -51,6 +56,7 @@ class Type(JaxEnum):
     DARK = auto()
     STEEL = auto()
     FAIRY = auto()
+    STELLAR = auto()
 
 
 class StatEnum(JaxEnum):

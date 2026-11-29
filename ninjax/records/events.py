@@ -86,12 +86,16 @@ class EventBuffer:
     hp_fraction_change: jax.Array
     count: jax.Array
     overflow: jax.Array
+    # Opponent-visible identity at the instant each event was emitted.
+    apparent_slot: jax.Array
+    apparent_switch_to: jax.Array
 
     @classmethod
     def empty(cls):
         """Empty."""
         return cls(jnp.zeros((CAPACITY, len(INT_FIELDS)), jnp.int32),
-                   jnp.zeros(CAPACITY, jnp.float32), jnp.int32(0), jnp.bool_(False))
+                   jnp.zeros(CAPACITY, jnp.float32), jnp.int32(0), jnp.bool_(False),
+                   jnp.zeros(CAPACITY, jnp.int32), jnp.zeros(CAPACITY, jnp.int32))
 
     def unpack(self):
         """Unpack."""
@@ -154,16 +158,17 @@ class EventBuffer:
         return self.data[..., 10]
 
 def emit(state, kind, target=-1, detail=0, before=0, after=0,
-         hp_change=0, hp_fraction_change=0., enabled=True):
+         hp_change=0, hp_fraction_change=0., enabled=True, apparent_after=None):
     """Append only actual events. Overflow is explicit and never overwrites history."""
     events = _append_event(state.events, state.active_index, state.event_context.source,
                            state.event_context.cause, state.event_context.move_id, kind, target, detail,
-                           before, after, hp_change, hp_fraction_change, enabled)
+                           before, after, hp_change, hp_fraction_change, enabled,
+                           state.illusion_slot, apparent_after)
     return state.replace(events=events)
 
 
 def _append_event(e, active_index, source, cause, move, kind, target, detail, before, after,
-                  hp_change, hp_fraction_change, enabled):
+                  hp_change, hp_fraction_change, enabled, illusion_slot, apparent_after=None):
     """Append one event using the buffer and the fields recorded in its rows."""
     enabled = jnp.asarray(enabled).reshape(())
     room = e.count < CAPACITY
@@ -174,10 +179,15 @@ def _append_event(e, active_index, source, cause, move, kind, target, detail, be
                   before=before, after=after, hp_change=hp_change,
                   hp_fraction_change=hp_fraction_change)
     index = jnp.where(enabled & room, e.count, CAPACITY)
+    apparent = jnp.where(target >= 0, illusion_slot[jnp.maximum(target, 0)], -1)
+    apparent = jnp.where(apparent >= 0, apparent, slot)
     row = jnp.stack([jnp.asarray(values[name], jnp.int32).reshape(()) for name in INT_FIELDS])
     e = e.replace(data=e.data.at[index].set(row, mode='drop'),
                   hp_fraction_change=e.hp_fraction_change.at[index].set(jnp.asarray(hp_fraction_change, jnp.float32).reshape(()), mode='drop'),
-                  count=e.count + (enabled & room).astype(jnp.int32))
+                  count=e.count + (enabled & room).astype(jnp.int32),
+                  apparent_slot=e.apparent_slot.at[index].set(apparent, mode='drop'))
+    if apparent_after is not None:
+        e = e.replace(apparent_switch_to=e.apparent_switch_to.at[index].set(apparent_after, mode='drop'))
     return e.replace(overflow=e.overflow | (enabled & ~room))
 
 
@@ -208,14 +218,14 @@ def capture_conditions_from_values(old, after):
     kinds = jnp.array([EventKind.WEATHER, EventKind.TERRAIN] + [EventKind.CONDITION] * (sides * 2 + 2))
     targets = jnp.array([-1, -1] + [0, 1] * sides + [-1, -1])
     details = jnp.array([0, 0] + [detail for detail in range(sides) for _ in range(2)] + [10, 11])
-    record = partial(_record_condition, active_index=after.active_index, source=after.event_context.source,
+    record = partial(_record_condition, active_index=after.active_index, illusion_slot=after.illusion_slot, source=after.event_context.source,
                      cause=after.event_context.cause, move=after.event_context.move_id)
     events, _ = jax.lax.scan(record, after.events, (kinds, targets, details, old, condition_values(after)))
     return after.replace(events=events)
 
 
-def _record_condition(events, row, *, active_index, source, cause, move):
+def _record_condition(events, row, *, active_index, illusion_slot, source, cause, move):
     """Append a changed condition without carrying the battle through the scan."""
     kind, target, detail, a, b = row
     return _append_event(events, active_index, source, cause, move, kind, target, detail,
-                         a, b, 0, 0., a != b), None
+                         a, b, 0, 0., a != b, illusion_slot), None

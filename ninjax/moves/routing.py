@@ -17,10 +17,11 @@ from ninjax.enums.abilities import AbilityEnum
 from ninjax.enums.field import TerrainEnum
 from ninjax.enums.items import ItemEnum
 from ninjax.enums.moves import MoveFlags, MoveType, ProtectionKind, SemiInvulnerability
-from ninjax.enums.pokemon import StatEnum, Type, Status
+from ninjax.enums.pokemon import FormEnum, StatEnum, Type, Status
 from ninjax.knowledge import remember_item
 from ninjax.item_rules import fling_power, item_is_suppressed
 from ninjax.moves.model import Move
+from ninjax.moves.delayed import schedule_delayed_attack
 from ninjax.moves.multi_hit import do_damaging_move
 from ninjax.moves.properties import (
     absorption_from_fields, effective_move, is_poison_type_user, lock_on_matches, move_accuracy,
@@ -96,6 +97,19 @@ def do_flash_fire_from_move(key: chex.PRNGKey, state: BattleState, attacker_idx,
 def _apply_move_effects(key, state, attacker_index, move_index):
     """Skip Struggle accuracy while sharing the downstream hit executor."""
     key, move = prepare_hit_move(key, state, attacker_index, state.active_moves(attacker_index, move_index))
+    delayed = (move.identifier[0] == 248) | (move.identifier[0] == 353)
+    return jax.lax.cond(delayed, _schedule_delayed_move, _apply_immediate_move,
+                        key, state, attacker_index, move)
+
+
+def _schedule_delayed_move(key, state, player, move):
+    """Schedule a position-owned future hit without an immediate hit check."""
+    state, _ = schedule_delayed_attack(state, player, move)
+    return key, state
+
+
+def _apply_immediate_move(key, state, attacker_index, move):
+    """Route an ordinary move through accuracy and hit gates."""
     state = _remember_hit_type(state, attacker_index, move)
     absorption = absorption_from_fields(move, ability_against_move(state, 1-attacker_index, move))
     # Forced Struggle already uses -1 as its action-local public move marker.
@@ -331,7 +345,8 @@ def prepare_hit_move(key, state, player, move):
     key, move = jax.lax.cond(move.implemented[0] & move.present[0],
         _prepare_present, _keep_hit_category, key, state, player, move)
     tera_blast = (identifier == 851) & state.active_field('is_terastallized', player)[0]
-    return jax.lax.cond(move.implemented[0] & ((identifier == 722) | (identifier == 801) | tera_blast),
+    starstorm = (identifier == 906) & (state.active_identity('form', player)[0] == FormEnum.TERAPAGOS_STELLAR)
+    return jax.lax.cond(move.implemented[0] & ((identifier == 722) | (identifier == 801) | tera_blast | starstorm),
         _resolve_hit_category, _keep_hit_category, key, state, player, move)
 
 

@@ -15,6 +15,7 @@ from ninjax.item_rules import ability_shield_active
 from ninjax.knowledge import remember_item
 from ninjax.records.events import EventKind, emit
 from ninjax.side.field_conditions import set_terrain, set_weather
+from ninjax.side.illusion import break_illusion
 from ninjax.side.item_effects import cure_status, held_item_active, refresh_paradox
 from ninjax.side.queries import contact_reactions_allowed
 from ninjax.side.stat_effects import conditional_reduce_boosts
@@ -115,6 +116,14 @@ def start_ability(state, side_idx, entering=False):
     state = conditional_add_boosts(state, side_idx, (ability == AbilityEnum.DOWNLOAD) & (state.active.current_hp[1-side_idx, 0] > 0), download_stat, 1)
     state = conditional_add_boosts(state, side_idx,
         (entering & (ability == AbilityEnum.WIND_RIDER)) & (state.side_conditions.tailwind[side_idx, 0] > 0), StatEnum.ATTACK, 1)
+    # Embody Aspect starts again when a terastallized Ogerpon re-enters.
+    aspect = jnp.select((ability == AbilityEnum.EMBODY_ASPECT_TEAL,
+                         ability == AbilityEnum.EMBODY_ASPECT_WELLSPRING,
+                         ability == AbilityEnum.EMBODY_ASPECT_HEARTHFLAME,
+                         ability == AbilityEnum.EMBODY_ASPECT_CORNERSTONE),
+                        (StatEnum.SPEED, StatEnum.SPECIAL_DEFENSE,
+                         StatEnum.ATTACK, StatEnum.DEFENSE), default=0)
+    state = conditional_add_boosts(state, side_idx, entering & (aspect != 0), aspect, 1)
     old_source = state.event_context.source
     state = state.replace(event_context=state.event_context.replace(source=jnp.asarray(side_idx, jnp.int32)))
     state = emit(state, EventKind.ABILITY, side_idx, detail=ability,
@@ -139,6 +148,7 @@ def _shield_blocks(state, player, eligible):
 
 def _clear_ability_activation(state, player):
     """Clear state belonging to an ended or replaced ability."""
+    state = break_illusion(state, player)
     v = state.volatile_status
     a = v.ability_state
     return state.replace(volatile_status=v.replace(ability_state=a.replace(

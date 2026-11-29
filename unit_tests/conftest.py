@@ -6,8 +6,12 @@ import jax
 import pytest
 
 
+_CPU_HOIST_THRESHOLD = 'xla_cpu_small_while_loop_byte_threshold'
+_TESTING_XLA_FLAG = f'--xla_backend_extra_options={_CPU_HOIST_THRESHOLD}=65536'
+
+
 def pytest_addoption(parser):
-    """Expose compiled validation, persistent-cache policy and diagnostics."""
+    """Expose compiled validation, compilation mode, caching and diagnostics."""
     parser.addoption('--run-jit', action='store_true', default=False,
                      help='Include expensive JIT/transformation and compiled battle tests')
     parser.addoption('--run-batched', action='store_true', default=False,
@@ -16,10 +20,17 @@ def pytest_addoption(parser):
                      help='Disable the persistent JAX cache for this test process')
     parser.addoption('--jax-explain-cache-misses', action='store_true',
                      help='Log JAX tracing cache-miss reasons and compilation timings')
+    parser.addoption('--jax-compile-mode', choices=('testing', 'production'), default='testing',
+                     help='Use the faster CPU compile threshold or the production XLA defaults')
 
 
 def pytest_configure(config):
-    """Configure JAX before test collection creates arrays or compiles helpers."""
+    """Set process-wide XLA flags and cache policy before backend initialization."""
+    if config.getoption('--jax-compile-mode') == 'testing':
+        flags = os.environ.get('XLA_FLAGS', '').strip()
+        # XLA also accepts a flags-file path. Preserve that and explicit thresholds.
+        if (not flags or flags.startswith('-')) and _CPU_HOIST_THRESHOLD not in flags:
+            os.environ['XLA_FLAGS'] = f'{flags} {_TESTING_XLA_FLAG}'.strip()
     enabled = not config.getoption('--no-jax-compilation-cache')
     cache_dir = str(Path(__file__).resolve().parents[1] / '.profiling' / 'jax-cache')
     # Export settings for ordinary test subprocesses. Compilation benchmarks
@@ -39,8 +50,10 @@ def pytest_configure(config):
 
 
 def pytest_report_header(config):
-    """Expose cache policy in test output so warm and cold runs are identifiable."""
-    return (f'JAX persistent cache: {jax.config.jax_enable_compilation_cache}; '
+    """Report the compilation mode, effective flags and persistent-cache policy."""
+    return (f'JAX compilation mode: {config.getoption("--jax-compile-mode")}; '
+            f'XLA_FLAGS: {os.environ.get("XLA_FLAGS") or "(defaults)"}\n'
+            f'JAX persistent cache: {jax.config.jax_enable_compilation_cache}; '
             f'directory: {jax.config.jax_compilation_cache_dir}; '
             f'cache-miss explanations: {jax.config.jax_explain_cache_misses}')
 

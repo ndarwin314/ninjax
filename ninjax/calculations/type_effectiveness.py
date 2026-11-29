@@ -8,7 +8,7 @@ from ninjax.enums.moves import EffectivenessRule
 from ninjax.enums.pokemon import Type
 
 
-TYPE_EFFECTIVENESS = jnp.array(
+TYPE_EFFECTIVENESS = jnp.pad(jnp.array(
     [
         [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1],
         [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1/2, 0, 1, 1, 1/2, 1],
@@ -28,7 +28,11 @@ TYPE_EFFECTIVENESS = jnp.array(
         [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 1, 1/2, 0],
         [1, 1, 1, 1, 1, 1, 1, 1/2, 1, 1, 1, 2, 1, 1, 2, 1, 1/2, 1, 1/2],
         [1, 1, 1/2, 1/2, 1/2, 1, 2, 1, 1, 1, 1, 1, 1, 2, 1, 1, 1, 1/2, 2],
-        [1, 1, 1/2, 1, 1, 1, 1, 2, 1/2, 1, 1, 1, 1, 1, 1, 2, 2, 1/2, 1]])
+        [1, 1, 1/2, 1, 1, 1, 1, 2, 1/2, 1, 1, 1, 1, 1, 1, 2, 2, 1/2, 1],
+        # Stellar uses a neutral chart; the defending Pokémon's Tera state
+        # supplies its special effectiveness separately at the hit boundary.
+        [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]]),
+    ((0, 0), (0, 1)), constant_values=1)
 
 def hit_type_effectiveness(
         move_type,

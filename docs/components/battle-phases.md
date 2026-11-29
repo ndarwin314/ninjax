@@ -15,12 +15,13 @@ Commitment performs departure, resets, entry hazards and surviving entry hooks.
 The request is an action-local PyTree; it is not stored in battle state. The
 move dispatcher still commits a forced switch before the next actor proceeds.
 
-`battle.field.step_field` remains the scheduler. It retains the existing sequence of
-side-condition updates, status cures, weather/terrain/status HP effects,
+`battle.field.step_field` resolves Future Sight and Doom Desire early in the
+residual phase, using the current occupant and the original caster's party
+slot. Later phases cover side-condition updates, status cures, weather,
+terrain and status HP effects,
 Leftovers, Moody, Speed Boost, status orbs, item updates, Perish Song, timer
-updates and deferred faint resolution. This extraction preserves the current
-event and PRNG ordering, including incomplete residual-order coverage; it does
-not change mechanics or establish full generation 9 parity.
+updates and deferred faint resolution. The remaining residual-order checks are
+tracked in [Tasks](../tasks.md).
 
 The residual module does not import switching, ability/item facades, move
 execution or the environment. Switching uses the shared Frisk ability handler;

@@ -39,7 +39,8 @@ PP and applies fixed HP recoil. Typed attacks may request `Transformation.TERA`
 when `timestep.extras["tera_action_mask"]` permits the attack column. The same
 mask appears in `observation.decision.tera_actions`. A side can use its
 allowance once. The scheduler resolves declarations after switches and before
-moves. Ordinary Tera types are supported for eligible singles Pokémon.
+moves. Eligible singles Pokémon support ordinary or Stellar Tera types, with
+mask-specific Ogerpon and Stellar Terapagos form changes.
 Legacy integer actions always use `NONE`.
 
 Choose `InformationMode.HIDDEN`, `SPECIES`, or `OPEN_SHEET` using the

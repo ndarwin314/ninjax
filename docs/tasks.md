@@ -8,26 +8,26 @@
    damage rounding, protection, ability suppression, item reactions, switch and
    faint timing, and information visibility against the pinned reference.
    [Implementation and validation history](mechanics/curated-mechanics-progress.md)
-2. **Expand move coverage through shared mechanics.** Prioritize delayed
-   attacks such as Future Sight and complete the called-move lifecycle.
-   Enable catalogue entries once their execution paths and focused behavior
-   checks are in place.
+2. **Expand and verify singles move coverage.** Check delayed attack and
+   called-move interactions against the pinned reference. Use the coverage
+   inventory to select remaining Gen 9 move effects.
    [Move coverage and design](mechanics/remaining-move-design.md)
 3. **Complete ability and item interactions.** Validate existing hooks and
-   close gaps in projection and behavior, including attack-scoped ability
-   bypass, consumed-item history, and form-sensitive mechanics. The item audit
-   covers a sample of procedural choices.
-   [Passive mechanics](mechanics/random-battle-passives.md) ·
-   [Ability validation](mechanics/remaining-ability-validation.md)
-4. **Extend Terastallization.** Validate ordinary-type action eligibility,
-   switching and Tera Blast interactions. Add Stellar damage rules,
-   species-specific Tera forms and Tera Starstorm.
+   close the 41 ability and five held-item projection gaps in the pinned
+   singles format. Prioritize attack-scoped ability bypass, item suppression,
+   and the shared ordering and item-history hooks.
+   [Ability design](mechanics/remaining-ability-design.md) ·
+   [Held-item design](mechanics/remaining-item-design.md)
+4. **Verify Terastallization interactions.** Exercise ordinary and Stellar
+   eligibility, switching, damage and type disclosure, including Illusion,
+   Ogerpon and Terapagos.
    [Transformation design notes](mechanics/remaining-move-design.md#transformations)
 
 ## Later milestones
 
-- **Doubles.** Add two active positions per side, paired actions, target
-  coordinates, spread effects, ally interactions, and doubles-specific abilities.
+- **Doubles.** Keep doubles move families deferred. Add two active positions per
+  side, paired actions, target coordinates, spread effects, ally interactions,
+  and doubles-specific abilities.
 - **Additional rulesets.** Make format-dependent mechanics explicit where their
   lifecycle or behavior differs from Gen 9. Keep self-play training and
   opponent selection outside the battle engine.
@@ -39,5 +39,7 @@ projection counts and missing names. Projection measures availability through
 team construction. Interaction parity requires separate behavior checks.
 Random-battle candidate movepools and sampled held items cover the pinned
 format within the limits of the [reference corpus](../unit_tests/fixtures/showdown/README.md).
+The [held-item design](mechanics/remaining-item-design.md#current-coverage)
+also inventories choices across the pinned singles generator's item branches.
 See [compilation results](compilation/README.md) for historical benchmark
 conditions and reproduction commands.

@@ -10,7 +10,7 @@ from ninjax.battle.interruptions import before_move
 from ninjax.battle.switching import swap_out
 from ninjax.battle.types import ActionType, BattleAction, Transformation
 from ninjax.enums.moves import MoveResult
-from ninjax.moves.execution import move_interrupted, move_used
+from ninjax.moves.execution import continuation_move, continuation_slot, move_interrupted, move_used
 from ninjax.moves.locked import clear_lock, interrupt_lock
 from ninjax.records.events import Cause, EventKind, emit
 from ninjax.records.hits import HitOutcome, HitResults
@@ -89,7 +89,7 @@ def step_move(
     key, state, index, restriction_blocked = lax.cond(struggle,
         _prepare_struggle_action,
         partial(_prepare_selected_or_continued, continued=continued, is_tera=is_tera), key, state, player_idx, index)
-    selected_move = state.active_moves(player_idx, index)
+    selected_move = continuation_move(state, player_idx, jnp.where(continued, state.event_context.move_id, 0), index)
     restriction_blocked |= ~struggle & move_blocked_at_execution(state, player_idx, selected_move)
     # Focus Punch's preparation is disrupted before PP payment when the user
     # took qualifying damage from an earlier queued action.
@@ -115,9 +115,13 @@ def step_move(
     result = state.hit_results[0].outcome
     failed = is_interrupted | (result == HitOutcome.MISS) | (result == HitOutcome.IMMUNE) | (result == HitOutcome.FAILED) | (result == HitOutcome.BLOCKED)
     failed = jnp.where(struggle, is_interrupted, failed)
-    # Sleep Talk succeeds once it selects a move, even if that called move fails.
-    failed = jnp.where(~struggle & ~jnp.asarray(continued) & (selected_move.identifier[0] == 214) & state.volatile_status.called_move.sleep_talk_succeeded[player_idx, 0] & ~is_interrupted, False, failed)
     v = state.volatile_status
+    # The outer call succeeds once it selects a move. The hit result belongs
+    # to the selected move and can still record its miss, immunity, or failure.
+    caller = selected_move.identifier[0]
+    called = ((caller == 214) & v.called_move.sleep_talk_succeeded[player_idx, 0]) | (
+        ((caller == 118) | (caller == 383)) & (v.called_move.called_move_id[player_idx, 0] != 0))
+    failed &= ~((~struggle & ~jnp.asarray(continued) & ~is_interrupted) & called)
     state = state.replace(volatile_status=v.replace(move_history=v.move_history.replace(move_result=v.move_history.move_result.at[player_idx, 0].set(jnp.where(failed, MoveResult.FAILED, MoveResult.SUCCEEDED)))))
     return key, resolve_faints(state)
 
@@ -162,8 +166,8 @@ def _prepare_charge_release(key, state, player, unused_index):
     v = state.volatile_status
     charging = v.continuation.charging_move_id[player, 0]
     identifier = jnp.where(charging != 0, charging, v.continuation.locked.move_id[player, 0])
-    matches = (state.active_move_field('identifier', player)[:, 0] == identifier) & (identifier != 0)
-    index = jnp.argmax(matches).astype(jnp.int32)
+    index = continuation_slot(state, player, identifier)
+    selected = continuation_move(state, player, identifier, index)
     state = state.replace(
         hit_results=HitResults.empty(),
         event_context=state.event_context.replace(move_id=identifier),
@@ -175,7 +179,9 @@ def _prepare_charge_release(key, state, player, unused_index):
                 charge_target_position=v.continuation.charge_target_position.at[player, 0].set(0)),
             queued_move=v.queued_move.replace(encore_overridden=v.queued_move.encore_overridden.at[player, 0].set(False))))
     state = emit(state, EventKind.CONDITION, player, detail=14, before=identifier, after=0)
-    blocked = ~jnp.any(matches) | ((v.restrictions.disable_turns[player, 0] > 0) & (v.restrictions.disabled_move_id[player, 0] == identifier)) | gravity_blocks_move(identifier, state.gravity_duration)
+    blocked = (identifier == 0) | (selected.identifier[0] != identifier) | (
+        (v.restrictions.disable_turns[player, 0] > 0) & (v.restrictions.disabled_move_id[player, 0] == identifier)) | (
+        gravity_blocks_move(identifier, state.gravity_duration))
     return key, state, index, blocked
 
 

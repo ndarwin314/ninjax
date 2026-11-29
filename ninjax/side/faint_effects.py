@@ -113,15 +113,20 @@ def resolve_terminal_outcome(state, remaining, last_fainted):
     return state.replace(winner=jnp.where(terminal, winner, state.winner).astype(jnp.int32))
 
 
-def record_faint(state, target, source, cause, enabled):
-    """Save a faint's identity and cause independently of observation events."""
+def record_faint(state, target, source, cause, enabled, source_slot=None):
+    """Save a faint's identity and cause independently of observation events.
+
+    A delayed hit can supply the original source's party slot even when that
+    Pokémon is no longer active. Other callers use the active slot.
+    """
     faints = state.pending_faints
     enabled = jnp.asarray(enabled).reshape(()) & ~faints.pending[target]
     history = state.damage_history
     state = state.replace(damage_history=history.replace(
         total_fainted=history.total_fainted.at[target].add(enabled.astype(jnp.int32))))
     source = jnp.asarray(source, jnp.int32)
-    source_slot = jnp.where(source >= 0, state.active_index[jnp.clip(source, 0, 1), 0], -1)
+    if source_slot is None:
+        source_slot = jnp.where(source >= 0, state.active_index[jnp.clip(source, 0, 1), 0], -1)
     return state.replace(pending_faints=faints.replace(
         pending=faints.pending.at[target].set(faints.pending[target] | enabled),
         order=faints.order.at[target].set(jnp.where(enabled, jnp.max(faints.order) + 1, faints.order[target])),
@@ -135,8 +140,8 @@ def record_faint(state, target, source, cause, enabled):
 
 
 @jax.jit
-def commit_hp_change(state, player, old_hp, new_hp, max_hp, source, cause, attack=False):
-    """Commit HP and record a new faint once, independently of public events."""
+def commit_hp_change(state, player, old_hp, new_hp, max_hp, source, cause, attack=False, source_slot=None):
+    """Commit HP and record a new faint once, retaining an explicit source slot."""
     # Ordinary HP changes cannot revive a fainted Pokémon.
     new_hp = jnp.where(old_hp > 0, new_hp, old_hp)
     fainted = (old_hp[0] > 0) & (new_hp[0] == 0)
@@ -155,7 +160,7 @@ def commit_hp_change(state, player, old_hp, new_hp, max_hp, source, cause, attac
                  before=old_hp, after=new_hp, hp_change=delta,
                  hp_fraction_change=public_delta, enabled=delta != 0)
     state = emit(state, EventKind.FAINT, player, enabled=fainted)
-    return record_faint(state, player, source, cause, fainted)
+    return record_faint(state, player, source, cause, fainted, source_slot)
 
 
 def direct_faint(state, player, source, cause):

@@ -18,7 +18,7 @@ from ninjax.calculations.stats import raw_boosted_stats
 from ninjax.enums.abilities import AbilityEnum
 from ninjax.enums.items import ItemEnum
 from ninjax.enums.moves import HitRule, MoveFlags, MoveType, OffensiveStatOwner, MoveResult, PowerRule
-from ninjax.enums.pokemon import StatEnum, Status, Type
+from ninjax.enums.pokemon import FormEnum, StatEnum, Status, Type
 from ninjax.item_rules import item_is_suppressed
 from ninjax.moves.effects import after_damage, after_every_hit, secondary_effects
 from ninjax.moves.model import Move
@@ -27,6 +27,7 @@ from ninjax.records.events import Cause, EventKind, emit
 from ninjax.records.hits import HitOutcome, HitRecipient, record_hit
 from ninjax.side.residual_conditions import root_healing
 from ninjax.side.hp_effects import take_damage_value
+from ninjax.side.illusion import break_illusion
 from ninjax.side.faint_effects import direct_faint
 from ninjax.side.trapping import apply_binding
 from ninjax.side.item_effects import (
@@ -131,6 +132,7 @@ def resolve_damaging_hit(key, state: BattleState, attacker_idx, move: Move, hit_
     Calculated damage has shape (1,) and can exceed the recipient's HP.
     The hit record stores actual loss before healing. Move finalization uses
     that loss for recoil. The defender snapshot is from before the hit.
+    The Tera power floor reads the active move's stored metadata.
     """
     active = state.combat_active
     attacker = active[attacker_idx]
@@ -150,7 +152,28 @@ def resolve_damaging_hit(key, state: BattleState, attacker_idx, move: Move, hit_
     raw_effectiveness, damage_effectiveness = hit_type_effectiveness(
         move.type, defender.type_list, hit_defender.ability, state.grounding_override(1-attacker_idx), move.effectiveness_rule
     )
+    # Stellar attacks are neutral to ordinary targets and super effective
+    # against any Terastallized target, regardless of its defensive types.
+    stellar_attack = move.type[0] == Type.STELLAR
+    stellar_matchup = jnp.where(defender.is_terastallized[0], 2., 1.)
+    raw_effectiveness = jnp.where(stellar_attack, stellar_matchup, raw_effectiveness)
+    damage_effectiveness = jnp.where(stellar_attack, stellar_matchup, damage_effectiveness)
     fixed_damage = move.source_hp_damage | move.ohko | (move.identifier == 68) | (move.identifier == 243)
+    slot = state.active_index[attacker_idx, 0]
+    type_index = jnp.clip(move.type[0] - 1, 0, 18)
+    is_stellar = attacker.is_terastallized[0] & (attacker.tera_type[0] == Type.STELLAR)
+    infinite = state.active_identity('form', attacker_idx)[0] == FormEnum.TERAPAGOS_STELLAR
+    unused = ~state.stellar_used[attacker_idx, slot, type_index]
+    first_boost = is_stellar & (move.type[0] != Type.NONE) & (unused | infinite) & ~fixed_damage[0]
+    # Subsequent hits reuse the first hit's decision, even after the ledger
+    # has been updated. The ledger follows the Pokémon through switches.
+    stellar_boost = jnp.where(hit_index == 0, first_boost,
+                              state.volatile_status.stellar_move_boost[attacker_idx, 0])
+    v = state.volatile_status
+    state = state.replace(
+        stellar_used=state.stellar_used.at[attacker_idx, slot, type_index].set(
+            state.stellar_used[attacker_idx, slot, type_index] | (first_boost & ~infinite)),
+        volatile_status=v.replace(stellar_move_boost=v.stellar_move_boost.at[attacker_idx, 0].set(stellar_boost)))
     # Tera Shell applies to every hit of a multihit attack that began at full HP.
     # Final Gambit and OHKO moves bypass this effectiveness check.
     activation = ~fixed_damage[0] & (hit_defender.ability[0] == AbilityEnum.TERA_SHELL) & (move.identifier[0] > 0) & (
@@ -167,16 +190,18 @@ def resolve_damaging_hit(key, state: BattleState, attacker_idx, move: Move, hit_
     # Base power and held-item reactions receive the raw type matchup.
     user_speed = effective_speed(state, attacker_idx, weather)
     target_speed = effective_speed(state, 1-attacker_idx, weather)
-    bank = state.active_moves(attacker_idx)
-    matching_slot = jnp.argmax(bank.identifier[:, 0] == move.identifier[0])
-    native_priority = bank.priority[matching_slot, 0]
+    identifiers = state.active_move_field('identifier', attacker_idx)
+    matching_slot = jnp.argmax(identifiers[:, 0] == move.identifier[0])
+    native_priority = state.active_move_field('priority', attacker_idx)[matching_slot, 0]
     # Callback moves whose listed power is zero or 150 and multihit moves
     # retain their computed power rather than receiving the Tera minimum.
     callback = ((move.power_rule[0] != PowerRule.FIXED) |
                 (move.identifier[0] == 255) | (move.identifier[0] == 374))
-    native_power = bank.base_power[matching_slot, 0]
+    native_power = state.active_move_field('base_power', attacker_idx)[matching_slot, 0]
     excluded_callback = callback & ((native_power == 0) | (native_power == 150))
-    tera_floor = (attacker.is_terastallized[0] & (move.type[0] == attacker.tera_type[0]) &
+    matching_ordinary_tera = ((attacker.tera_type[0] != Type.STELLAR) &
+                              (move.type[0] == attacker.tera_type[0]))
+    tera_floor = (attacker.is_terastallized[0] & (matching_ordinary_tera | stellar_boost) &
                   (move.type[0] != Type.NONE) & (native_priority <= 0) &
                   (move.hit_rule[0] == HitRule.SINGLE) & (move.identifier[0] != 251) &
                   ~excluded_callback & ~fixed_damage[0])
@@ -273,7 +298,8 @@ def resolve_damaging_hit(key, state: BattleState, attacker_idx, move: Move, hit_
         base_damage, is_crit, damage_roll, gravity,
         effectiveness=damage_effectiveness, screen=screen,
         user_speed=user_speed, target_speed=target_speed, semi_damage_boost=semi_bonus,
-        stab_types=state.effective_types(attacker_idx, include_added=True, ignore_tera=True))
+        stab_types=state.effective_types(attacker_idx, include_added=True, ignore_tera=True),
+        stellar_boost=stellar_boost)
     # Gen 9 Unseen Fist bypasses Protect without reducing damage.
 
     # Fixed damage ignores damage modifiers (including screens), but reaches
@@ -315,6 +341,9 @@ def resolve_damaging_hit(key, state: BattleState, attacker_idx, move: Move, hit_
         ),
         state,
     )
+    # A direct damaging hit reveals Illusion before later hit reactions.
+    state = jax.lax.cond(~intercepted & (damage[0] > 0),
+                         partial(break_illusion, player=target_idx), _identity, state)
     actual_loss = state.volatile_status.move_history.last_damage[target_idx]
     # Preparation reactions are OnHit effects and do not cross a Substitute.
     queued = state.volatile_status.queued_move

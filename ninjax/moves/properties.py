@@ -49,7 +49,7 @@ def resolve_move_category(key, move, level, attack, special_attack, defense, spe
     key, physical_tie = jax.lax.cond(shell_side_arm & (physical == special),
         _shell_side_arm_tie, _shell_side_arm_unequal, key)
     use_physical = jnp.where(shell_side_arm, (physical > special) | physical_tie, attack > special_attack)
-    dynamic_category = shell_side_arm | (identifier == 722) | (identifier == 851)
+    dynamic_category = shell_side_arm | (identifier == 722) | (identifier == 851) | (identifier == 906)
     contact = int(MoveFlags.CONTACT)
     flags = (move.move_flags & ~contact) | jnp.where(use_physical, contact, 0)
     return key, move.replace(
@@ -249,12 +249,20 @@ def move_overrides(state, player, move):
     double_in_weather = (move.power_rule == PowerRule.DOUBLE_IN_WEATHER) & (weather != W.NONE)
     double_in_terrain = (move.power_rule == PowerRule.DOUBLE_IN_TERRAIN) & (terrain != T.NONE) & state.is_grounded(player)
     power = jnp.where(double_in_weather | double_in_terrain, move.base_power * 2, move.base_power)
+    stellar_blast = ((ident == 851) & state.active_field('is_terastallized', player) &
+                     (state.active_field('tera_type', player) == Type.STELLAR))
+    power = jnp.where(stellar_blast, 100, power)
     move_type = _override_type(state, player, ident, move.type, weather, terrain, types, item)
     priority = _terrain_priority(state, player, ident, move.priority)
     target_self = jnp.where(ident == 174, ~ghost_curse_user(state, player), move.target_self)
     sunny_growth = (ident == 74) & (weather == W.SUN)
     stages = jnp.where(sunny_growth, 2 * move.boost_stages, move.boost_stages)
-    return move.replace(base_power=power, type=move_type, priority=priority, boost_stages=stages, target_self=target_self)
+    # Stellar Tera Blast lowers both attacking stages after a landed move.
+    self_stat = jnp.where(stellar_blast, jnp.array([1, 3, 1, 1, 1, 1, 1]), move.self_stat)
+    self_stages = jnp.where(stellar_blast, jnp.array([-1, -1, 0, 0, 0, 0, 0]), move.self_stages)
+    return move.replace(base_power=power, type=move_type, priority=priority,
+                        boost_stages=stages, target_self=target_self,
+                        self_stat=self_stat, self_stages=self_stages)
 
 
 # Match on form identity so temporary type changes never change these moves.
@@ -262,6 +270,9 @@ FORM_MOVE_TYPES = (
     (904, FormEnum.OGERPON_WELLSPRING, Type.WATER),
     (904, FormEnum.OGERPON_HEARTHFLAME, Type.FIRE),
     (904, FormEnum.OGERPON_CORNERSTONE, Type.ROCK),
+    (904, FormEnum.OGERPON_WELLSPRING_TERA, Type.WATER),
+    (904, FormEnum.OGERPON_HEARTHFLAME_TERA, Type.FIRE),
+    (904, FormEnum.OGERPON_CORNERSTONE_TERA, Type.ROCK),
     (873, FormEnum.TAUROS_PALDEA_COMBAT, Type.FIGHTING),
     (873, FormEnum.TAUROS_PALDEA_BLAZE, Type.FIRE),
     (873, FormEnum.TAUROS_PALDEA_AQUA, Type.WATER),
@@ -313,6 +324,8 @@ def _override_type(
     tera = state.active_field('is_terastallized', player)[0]
     dance_type = jnp.where(tera & (tera_type != Type.NONE), tera_type, first_type)
     move_type = jnp.where((ident == 851) & tera, tera_type, move_type)
+    stellar_form = state.active_identity('form', player)[0] == FormEnum.TERAPAGOS_STELLAR
+    move_type = jnp.where((ident == 906) & stellar_form, Type.STELLAR, move_type)
     return jnp.where(ident == 686, dance_type, move_type)
 
 

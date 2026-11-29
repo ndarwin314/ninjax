@@ -27,7 +27,7 @@ from ninjax.side.queries import ability_against_move
 from ninjax.side.residual_conditions import RESIDUAL_STATUS_MOVES, apply_residual_status
 from ninjax.side.stat_effects import stat_changes
 from ninjax.side.stat_healing import belly_drum, stockpile, strength_sap, swallow, weather_heal
-from ninjax.side.state import BattleState
+from ninjax.side.state import BattleState, InstructRequest
 from ninjax.side.status_effects import apply_confusion, set_status
 from ninjax.side.updates import update_active_fields
 
@@ -377,6 +377,29 @@ def _timed_condition_status(key, state, *, attacker_idx, move):
     return key, jax.lax.cond(success, _identity, partial(_record_status_failure, target=target), state)
 
 
+def _instruct_status(key, state, *, attacker_idx):
+    """Queue a repeat of the target's last eligible slot, using its own PP."""
+    target = 1 - attacker_idx
+    v = state.volatile_status
+    moves = state.active_moves(target)
+    previous = v.move_history.last_move_id[target, 0]
+    matches = (moves.identifier[:, 0] == previous) & (previous > 0)
+    index = jnp.argmax(matches).astype(jnp.int32)
+    move = moves[index]
+    flags = int(MoveFlags.FAIL_INSTRUCT | MoveFlags.CHARGE | MoveFlags.RECHARGE)
+    eligible = jnp.any(matches) & move.implemented[0] & (move.current_pp[0] > 0)
+    eligible &= ((move.move_flags[0] & flags) == 0) & (v.queued_move.preparation[target, 0] == 0)
+    eligible &= (v.continuation.charging_move_id[target, 0] == 0) & ~v.continuation.recharging[target, 0]
+    eligible &= v.continuation.locked.move_id[target, 0] == 0
+    request = InstructRequest(
+        player=jnp.where(eligible, target, -1).astype(jnp.int32),
+        slot=jnp.where(eligible, state.active_index[target, 0], -1).astype(jnp.int32),
+        move_index=jnp.where(eligible, index, -1).astype(jnp.int32))
+    state = state.replace(instruct_request=request)
+    state = emit(state, EventKind.CONDITION, target, detail=689, after=1, enabled=eligible)
+    return key, jax.lax.cond(eligible, _identity, partial(_record_status_failure, target=target), state)
+
+
 def _status_move_effects(key, state, attacker_idx, move, stat_index, boost_value):
     """Select a status handler, leaving forced switching to its dispatch path."""
     ident = move.identifier[0]
@@ -394,9 +417,9 @@ def _status_move_effects(key, state, attacker_idx, move, stat_index, boost_value
          (ident == 747) | (ident == 752) | (ident == 278),
          ident == 575, jnp.isin(ident, jnp.array(RESIDUAL_STATUS_MOVES)),
          jnp.isin(ident, jnp.array([187, 254, 256, 668, 235, 236, 234, 659])),
-         jnp.isin(ident, jnp.array(FIELD_CONDITION_MOVES))),
-        (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12),
-        default=13,
+         jnp.isin(ident, jnp.array(FIELD_CONDITION_MOVES)), ident == 689),
+        (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13),
+        default=14,
     )
     return jax.lax.switch(
         branch,
@@ -414,6 +437,7 @@ def _status_move_effects(key, state, attacker_idx, move, stat_index, boost_value
             partial(_status_residual, attacker_idx=attacker_idx, move=move),
             partial(_special_status, attacker_idx=attacker_idx, move=move),
             partial(_timed_condition_status, attacker_idx=attacker_idx, move=move),
+            partial(_instruct_status, attacker_idx=attacker_idx),
             partial(_generic_status_move, attacker_idx=attacker_idx, move=move,
                     stat_index=stat_index, boost_value=boost_value),
         ),

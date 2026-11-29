@@ -44,7 +44,7 @@ def parse_sets(text: str) -> tuple[CuratedSet, ...]:
     """Read exports; omitted EVs=0, IVs=31, level=100, nature=Serious.
 
     Unknown fields and malformed blocks raise errors rather than silently losing
-    settings. Tera Type is retained as metadata for future mechanics support.
+    settings. Tera Type supplies the Pokémon's configured transformation type.
     """
     result = []
     for number, block in enumerate(re.split(r'\n\s*\n', text.strip()), 1):
@@ -161,7 +161,7 @@ def sample_teams(key, pool):
 CURATED_ABILITIES = {
     'Drizzle': 'DRIZZLE', 'Sand Stream': 'SAND_STREAM', 'Snow Warning': 'SNOW_WARNING',
     'Grassy Surge': 'GRASSY_SURGE', 'Psychic Surge': 'PSYCHIC_SURGE', 'Misty Surge': 'MISTY_SURGE',
-    'Cloud Nine': 'CLOUD_NINE', 'Regenerator': 'REGENERATOR', 'Stamina': 'STAMINA',
+    'Cloud Nine': 'CLOUD_NINE', 'Regenerator': 'REGENERATOR', 'Stamina': 'STAMINA', 'Illusion': 'ILLUSION',
     'Weak Armor': 'WEAK_ARMOR', 'Skill Link': 'SKILL_LINK', 'Technician': 'TECHNICIAN', 'Frisk': 'FRISK',
     'Orichalcum Pulse': 'ORICHALCUM_PULSE', 'Hadron Engine': 'HADRON_ENGINE',
     'Protosynthesis': 'PROTOSYNTHESIS', 'Quark Drive': 'QUARK_DRIVE',

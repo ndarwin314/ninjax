@@ -238,7 +238,8 @@ def make_move(name):
                          ('bypasssub', MoveFlags.BYPASS_SUBSTITUTE), ('slicing', MoveFlags.SLICING),
                          ('punch', MoveFlags.PUNCHING), ('wind', MoveFlags.WIND),
                          ('failmimic', MoveFlags.CANNOT_MIMIC), ('nosketch', MoveFlags.CANNOT_SKETCH),
-                         ('reflectable', MoveFlags.REFLECTABLE), ('failcopycat', MoveFlags.FAIL_COPYCAT)]:
+                         ('reflectable', MoveFlags.REFLECTABLE), ('failcopycat', MoveFlags.FAIL_COPYCAT),
+                         ('failinstruct', MoveFlags.FAIL_INSTRUCT), ('charge', MoveFlags.CHARGE)]:
         if data.get('flags', {}).get(source):
             flags |= int(flag)
     if 'flags' in data:

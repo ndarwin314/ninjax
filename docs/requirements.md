@@ -40,5 +40,6 @@ The first milestone is a usable singles environment with representative damage,
 priority, status, boosts, weather, terrain, and entry hazards. The engine already
 supports that environment and the curated moves, with further interaction
 validation and catalogue coverage tracked in [Tasks](tasks.md). Eligible
-singles Pokémon can Terastallize into an ordinary type. Doubles, Stellar
-typing and species-specific transformation lifecycles are later milestones.
+singles Pokémon can Terastallize into ordinary and Stellar types, with
+species-specific form changes for Ogerpon and Terapagos. Doubles and historical
+rulesets remain later milestones.

@@ -10,6 +10,10 @@
 [Mechanics progress](mechanics/curated-mechanics-progress.md) records implemented
 batches and past validation. The [Gen 9 coverage report](mechanics/gen9-random-coverage.json)
 tracks catalogue projection against the pinned reference. The
+[move](mechanics/remaining-move-design.md),
+[ability](mechanics/remaining-ability-design.md) and
+[held-item](mechanics/remaining-item-design.md) design guides track the
+remaining implementation and validation work. The
 [prototype decisions](decisions/prototype-decisions.md) record the original
 milestone discussion.
 

@@ -9,6 +9,7 @@ callers import their concrete owners:
 | `moves.model` | Move fields, defaults and metadata normalization, including damage and HP cost rules |
 | `moves.execution` | PP and selection bookkeeping, called moves, charge setup and attempt dispatch |
 | `moves.routing` | Accuracy, immunity, protection and damage/status branch selection |
+| `moves.delayed` | Future Sight and Doom Desire scheduling, impact-time damage and original source attribution |
 | `moves.protection` | Guard setup and move-specific protection rules |
 | `moves.properties` | Effective typing, power, priority, accuracy and interception queries |
 | `moves.hit_resolution` | One damaging hit, fixed damage and HP floors, Substitute damage, drain and hit callback ordering |

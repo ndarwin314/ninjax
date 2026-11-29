@@ -110,6 +110,16 @@ compile and use the persistent compilation cache:
 .venv/bin/python -m pytest -q
 ```
 
+Pytest uses the testing compilation mode by default. On CPU it applies a 64 KiB
+small-while hoisting threshold to reduce cold compilation time. Rollouts and
+other standalone runs use the compiler's production defaults, which favor
+warmed execution for the profiled multi-hit workload. Select those settings in
+pytest with:
+
+```bash
+.venv/bin/python -m pytest --jax-compile-mode production -q
+```
+
 More expensive compiled episode and integration checks carry the `jit` marker
 and are opt-in:
 

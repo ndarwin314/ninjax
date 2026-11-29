@@ -193,6 +193,31 @@ def _enter_terastal_form(state, player):
     return emit(state, EventKind.ABILITY, player, detail=A.TERA_SHIFT, after=A.TERA_SHELL)
 
 
+def enter_stellar_form(state, player):
+    """Install Terapagos's Stellar form and apply Teraform Zero once."""
+    before = state.active_stats(player)[0]
+    state = _set_party_form(state, player, F.TERAPAGOS_STELLAR,
+                            jnp.array([160, 105, 110, 130, 110, 85]), 770)
+    after = state.active_stats(player)[0]
+    hp = state.active_field('current_hp', player)
+    state = update_active_fields(state, player, ability=jnp.array([A.TERAFORM_ZERO]),
+                                 current_hp=jnp.minimum(after, hp + after - before))
+    v = state.volatile_status
+    state = state.replace(volatile_status=v.replace(ability_state=v.ability_state.replace(
+        ability_override=v.ability_state.ability_override.at[player, 0].set(-1))))
+    slot = state.active_index[player, 0]
+    state = state.replace(known_abilities=state.known_abilities.at[player, slot].set(A.TERAFORM_ZERO))
+    active = state.ability[player, 0] == A.TERAFORM_ZERO
+    changed = (state.weather.weather != WeatherEnum.NONE) | (state.terrain.terrain != 0)
+    state = emit(state, EventKind.ABILITY, player, detail=A.TERAFORM_ZERO, enabled=active & changed)
+    return state.replace(weather=state.weather._replace(
+        weather=jnp.where(active, WeatherEnum.NONE, state.weather.weather),
+        duration=jnp.where(active, 0, state.weather.duration)),
+        terrain=state.terrain._replace(
+            terrain=jnp.where(active, 0, state.terrain.terrain),
+            duration=jnp.where(active, 0, state.terrain.duration)))
+
+
 @jax.jit
 def tera_shift(state, player):
     """Activate a living Terapagos's automatic entry form."""

@@ -150,6 +150,8 @@ class MoveFlags(IntFlag):
     CANNOT_SKETCH = auto()
     REFLECTABLE = auto()
     FAIL_COPYCAT = auto()
+    FAIL_INSTRUCT = auto()
+    CHARGE = auto()
 
     def __eq__(self, other):
         """Compare an enum value with a scalar or traced array value."""

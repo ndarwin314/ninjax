@@ -24,21 +24,22 @@ def _damage_fraction_for_player(i, s, *, fractions):
 
 
 def take_damage_value(state: BattleState, defender_idx: int, damage: Array, is_attack_damage, source=-1,
-                      *, attack_defender_ability=None, activate_items=True) -> BattleState:
+                      *, attack_defender_ability=None, activate_items=True, source_slot=None) -> BattleState:
     """Apply signed damage, with negative amounts healing the active Pokémon.
 
     Attack damage must already include all calculation modifiers. Callers
     passing Python False use the indirect path. An array flag remains
     dynamic under JIT and gates attack protections at runtime.
     The hit can supply a move-scoped ability and defer reactive items until
-    after a healing restriction has had a chance to apply.
+    after a healing restriction has had a chance to apply. A delayed hit can
+    supply its source's party slot for faint attribution.
     """
     if is_attack_damage is False:
         return apply_indirect_hp_change(state, defender_idx, damage, source)
     if attack_defender_ability is None:
         attack_defender_ability = state.ability[defender_idx]
     return _apply_attack_hp_change(state, defender_idx, damage, is_attack_damage, source,
-                                   attack_defender_ability, activate_items)
+                                   attack_defender_ability, activate_items, source_slot)
 
 
 def _active_hp_fields(state, player):
@@ -71,7 +72,7 @@ def _commit_indirect_hp_change(state, player, damage, source=-1):
 
 
 @jax.jit
-def _apply_attack_hp_change(state, player, damage, attack, source, ability, activate_items):
+def _apply_attack_hp_change(state, player, damage, attack, source, ability, activate_items, source_slot=None):
     """Apply attack protections, commit HP and check reactive items."""
     slot, old_hp, max_hp = _active_hp_fields(state, player)
     item = state.team.item[player, slot]
@@ -89,7 +90,7 @@ def _apply_attack_hp_change(state, player, damage, attack, source, ability, acti
     new_hp = jnp.maximum(new_hp, (endured | sturdy | sash).astype(new_hp.dtype))
     state = consume(state, player, sash)
     state = commit_hp_change(state, player, old_hp, new_hp, max_hp, source,
-                             jnp.where(attack, Cause.MOVE, _indirect_cause(state)), attack)
+                             jnp.where(attack, Cause.MOVE, _indirect_cause(state)), attack, source_slot)
     return jax.lax.cond(activate_items, after_hp_change, _keep_hp_state, state, player)
 
 

@@ -11,7 +11,7 @@ from ninjax.moves.effects import after_every_hit
 from ninjax.moves.execution import move_used
 from ninjax.moves.multi_hit import resolve_multi_hit, sample_hit_count
 from ninjax.records.events import Cause, EventKind
-from ninjax.records.hits import HitRecipient
+from ninjax.records.hits import HitOutcome, HitRecipient, record_hit
 from ninjax.side.faint_effects import resolve_faints
 from ninjax.teams.construction import make_move
 from unit_tests.test_battle import neutral_type
@@ -42,11 +42,13 @@ def test_recoil_uses_total_actual_hp_loss_once(neutral_type):
     assert jnp.array_equal(out.pending_faints.order, jnp.array([2, 1]))
     assert resolve_faints(out).winner == 0
 
-    # A zero-damage fixed hit must not incur minimum recoil.
+    # A zero-damage fixed hit ignores records left by a preceding move.
     no_loss = make_move('Endeavor').replace(recoil_percent=jnp.array([.5]))
-    _, out = run(key, neutral_type[1], 0, no_loss)
+    previous = record_hit(neutral_type[1], 1, 1, HitOutcome.HIT, HitRecipient.POKEMON, 20)
+    _, out = run(key, previous, 0, no_loss)
     assert out.hit_results[0].damage == 0
-    assert out.active.current_hp[0, 0] == neutral_type[1].active.current_hp[0, 0]
+    assert out.hit_results[1].damage == 20
+    assert out.active.current_hp[0, 0] == previous.active.current_hp[0, 0]
 
 
 def hit_events(state, target=1):
@@ -99,11 +101,21 @@ def test_multi_hit_effects_accuracy_and_fainting(neutral_type):
         ability=state.team.ability.at[0, 0, 0].set(A.SKILL_LINK).at[1, 0, 0].set(A.STAMINA),
         item=state.team.item.at[0, 0, 0].set(I.LIFE_ORB))
     team = team.replace(current_hp=team.current_hp.at[1, 0, 0].set(table.stats[1, 0, 0]))
-    state = state.replace(team=team)
+    state = state.replace(
+        team=team,
+        legal_action_mask=state.legal_action_mask.at[0, 0].set(False),
+        can_tera=state.can_tera.at[1, 0].set(False),
+        entry_recovery=state.entry_recovery.at[1].set(1),
+    )
     run = jax.jit(resolve_multi_hit)
     _, out = run(key, state, 0, make_move('Bullet Seed'))
     assert jnp.sum(hit_events(out)) == 5
     assert out.boosts.normal_boosts[1, S.DEFENSE] == 5
+    assert jnp.array_equal(out.legal_action_mask, state.legal_action_mask)
+    assert jnp.array_equal(out.can_tera, state.can_tera)
+    assert jnp.array_equal(out.entry_recovery, state.entry_recovery)
+    for actual, expected in zip(jax.tree.leaves(out.team.moves), jax.tree.leaves(state.team.moves), strict=True):
+        assert jnp.array_equal(actual, expected)
     # Life Orb costs one tenth once per move, not once per hit.
     assert out.active.current_hp[0, 0] == state.active.current_hp[0, 0] - state.active.max_hp[0] // 10
 
