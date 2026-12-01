@@ -23,7 +23,14 @@ planning.
 
 Every unprojected name in the role inventory appears below. The mechanics and
 timing expectations are based on the pinned Showdown `data/abilities.ts`,
-`sim/battle.ts`, `sim/battle-actions.ts` and `sim/pokemon.ts`.
+`sim/battle.ts`, `sim/battle-actions.ts`, `sim/battle-queue.ts` and
+`sim/pokemon.ts`. The hook notes propose integration points in the current
+singles engine.
+
+- [Queue, move preparation and PP](#queue-move-preparation-and-pp-hook-sites)
+- [Targeting, status and stat changes](#targeting-status-and-stat-hook-sites)
+- [Per-hit and post-hit effects](#per-hit-and-post-hit-hook-sites)
+- [HP, faint and item lifecycle](#hp-faint-and-item-hook-sites)
 
 ### Move preparation, ordering and execution
 
@@ -36,6 +43,104 @@ timing expectations are based on the pinned Showdown `data/abilities.ts`,
 | Slow Start, Truant | Worry Seed checks the Truant identity for a target exclusion. The engine does not apply loafing or Slow Start penalties. | Add an active ability timer for Slow Start and chain the Attack and Speed factors while it runs. Verify its five active turns, entry, switch-out and suppression/reacquisition. For Truant, use a switch-cleared latch in the before-move phase and match the priority of that check against sleep, flinch and other interruptions. Exercise called moves and ability reacquisition. |
 | Dancer | Called moves and Instruct already carry an executed move or slot through existing execution boundaries. | Project the dance flag and run a successful dance copy at its post-move boundary with the dancer's identity, target and failure checks. No additional PP or committed choice should be consumed. Bound recursion and keep actor/slot and continuation semantics when the copied move triggers another effect. Test successful and failed dances, two Dancers, suppression and a fainted dancer. |
 
+#### Queue, move preparation and PP hook sites
+
+- **Mold Breaker, Teravolt, Turboblaze and Mycelium Might.** Use
+  `moves.routing.prepare_hit_move` as the common boundary for adding
+  `MoveFlags.IGNORE_ABILITY` to the transient move before absorption,
+  accuracy and hit routing read it. This covers the ordinary and prechecked
+  hit paths, with called moves already resolved by
+  `_execute_selected_or_called_move`. Restrict the Mycelium Might flag to
+  Status moves. Keep `ability_against_move` as the shared target query
+  for breakable identities and Ability Shield.
+  Audit consumers that run before or bypass this boundary, particularly
+  `moves.execution._prepare_explosion` for Damp, forced-switch preparation,
+  and `moves.delayed._impact`. The delayed path needs the pinned rules
+  for when the original caster is absent. Keep the target's ordinary ability
+  available to independently scheduled reactions. Place entry reveals in
+  `ability_effects.start_ability`, with separate IDs for differently named
+  variants even where their effect predicate is shared.
+  [Move routing](../../ninjax/moves/routing.py) ·
+  [Ability queries](../../ninjax/side/queries.py)
+- **Mycelium Might ordering.** In `battle.scheduler._queue_actions`, use the
+  selected or continued move and effective ability to compute a separate
+  same-bracket order value. Compare integer priority, fractional priority,
+  and then Speed in `battle.ordering.order_by_speed`. A small signed integer
+  can represent the pinned tenths for Mycelium Might and Custap Berry.
+  Trick Room reverses only the Speed comparison. Preserve
+  `queued_priority` for move legality and hit gates, and keep the queue's
+  existing order after an Encore override or a replacement pause.
+  [Scheduler](../../ninjax/battle/scheduler.py) ·
+  [Ordering](../../ninjax/battle/ordering.py)
+- **Analytic, Stakeout and Supreme Overlord.** Read
+  `QueuedMove.pending_move` and `pending_actor_slot` at
+  `resolve_damaging_hit`. Recheck the target's active slot and HP for
+  Analytic, since a prior hit or forced switch can invalidate the stored
+  queue context. Showdown's `willMove` tests a live queued move even if the
+  actor is currently statused. Use a neutral default for call sites that lack
+  queue context and check the delayed path explicitly. Feed the resulting
+  predicate into `compute_base_power` at BasePower priority 21. For
+  Stakeout, pass the defender's first-active-turn predicate into the
+  Attack/Special Attack modifier chain at `compute_base_damage`. Check
+  the selected offensive stat and its owner for Body Press and Foul Play.
+  Compare `entry_turn` against
+  Showdown's `activeTurns` for leads, voluntary switches and replacements
+  before deciding whether a dedicated counter is needed. For Supreme
+  Overlord, snapshot `DamageHistory.total_fainted` at `start_ability` in
+  a switch-cleared `(2, 1)` leaf and use the cached count in the same
+  priority-21 BasePower group. Refresh it on actual ability-start events
+  rather than on each faint.
+  [Hit resolution](../../ninjax/moves/hit_resolution.py) ·
+  [Damage modifiers](../../ninjax/calculations/damage.py)
+- **Pressure.** `_prepare_move_use` owns the ordinary one-PP payment.
+  Add the extra deduction where the final execution move and target
+  policy are known, after a caller selects its payload and before hit
+  gates. Carry the paying party and move slot through
+  `_execute_selected_or_called_move` so a qualifying called move can charge
+  its caller. Preserve the caller's updated PP when restoring an
+  overwritten move slot. Derive the affected opponents from the pinned
+  `Pokemon.getMoveTargets` rules, including the exceptions for field and
+  side targets. Check forced releases, locked moves, and Dancer or
+  reflected executions against Showdown's `sourceEffect` rules.
+  The scheduler currently uses a PP decrease as one signal for revealing a
+  move. Preserve reveal behavior when a Leppa Berry can restore PP before
+  the action returns.
+  [Move execution](../../ninjax/moves/execution.py) ·
+  [Scheduler](../../ninjax/battle/scheduler.py)
+- **Slow Start and Truant.** Initialize switch-cleared `(2, 1)` effects
+  in `start_ability` and handle acquisition and suppression through
+  `_clear_ability_activation` and `resume_ability`. Put Slow Start's tick in
+  `battle.residuals` at the late residual checkpoint selected by
+  `step_field`. Match the reference's `activeTurns` guard. Feed its
+  Attack factor through `stat_modifier_from_fields` and its Speed factor
+  through `modify_speed`, which is shared by queue ordering and hit-time
+  speed formulas. For Truant, place the priority-9 check in
+  `battle.interruptions.before_move` after sleep/freeze and before
+  flinch, move restrictions, confusion and paralysis. Toggle the latch
+  when the check itself runs, using the queue and current move result to
+  initialize it when the ability is gained mid-turn. Return an ordinary
+  interruption so PP and move-use effects are skipped on a loafing turn.
+  [Ability lifecycle](../../ninjax/ability_effects.py) ·
+  [Stat and Speed queries](../../ninjax/side/queries.py) ·
+  [Interruptions](../../ninjax/battle/interruptions.py)
+- **Dancer.** Project Showdown's `dance` flag in
+  `teams.construction.make_move`. Capture the move that actually ran and
+  its success at the end of `_execute_selected_or_called_move`, before
+  temporary caller context is restored. Run at most one external
+  execution in singles, after the original move finishes and pending
+  faints have been checked, before the scheduler advances its cursor
+  or exposes a pivot. Bind the dancer's party slot and resolve the copy's
+  target from the dancer's perspective. Reuse pre-move checks and shared
+  dispatch with an external-execution flag that skips selection PP and
+  prevents Dancer from chaining. Let the shared dispatch accept the
+  resolved move payload, since the dancer may lack it in its move bank.
+  Use Instruct's slot validation as a model.
+  Instruct pays its own PP and therefore uses a different execution mode.
+  Avoid re-entering the same JAX dispatch callback recursively.
+  [Move construction](../../ninjax/teams/construction.py) ·
+  [Move execution](../../ninjax/moves/execution.py) ·
+  [Scheduler](../../ninjax/battle/scheduler.py)
+
 ### Hit, status and stat reactions
 
 | Abilities | Current engine behavior | Remaining implementation and acceptance |
@@ -45,9 +150,139 @@ timing expectations are based on the pinned Showdown `data/abilities.ts`,
 | Corrosion, Flower Veil, Synchronize, Poison Puppeteer | The major-status path checks target type, ability and field, with support for some move-scoped target ability reads. The shared stat code distinguishes opposing changes. | Pass source and effect through status and stat mutation. For Corrosion, bypass the relevant poison type immunity while preserving ability, terrain and damaging-hit immunities. Flower Veil protects an effective Grass-type holder in singles, including Yawn prevention and external stat drops. Synchronize attempts an eligible status on the original source after a successful application and excludes Toxic Spikes. Poison Puppeteer checks Pecharunt's qualifying move-inflicted poison before adding confusion. Test self-inflicted changes, reflected moves, immune sources, hazards, Tera typing and recursion. |
 | Comatose | Used by status immunity, several sleep-dependent move checks, status-dependent damage, Sleep Talk and Bad Dreams. | Share a sleep-like query for consumers that accept Comatose. Audit status application and curing, Rest, Hex, Dream Eater and other sleep-dependent moves. An awake action and a clear public major-status slot must coexist with the ability's sleep-like behavior. Check acquisition and suppression restrictions. |
 | Sheer Force | King's Rock has a local Sheer Force eligibility check. There is no complete power and suppression path. | Identify eligible effects at move preparation, retain the power-boost marker, and skip suppressed secondaries and the correct after-move reactions. Chain 5325/4096 at the pinned BasePower priority. Test both eligible and ineligible moves, self secondaries, Life Orb recoil, King's Rock, berry updates, and multi-hit finalization. |
-| Toxic Chain, Toxic Debris, Cursed Body | Toxic Chain has a status roll in the contact-reaction helper. Toxic Debris and Cursed Body have identities and reusable hazard and restriction code. | Run Toxic Chain from a damaging-hit hook independent of contact, subject to Shield Dust and equivalent secondary protection. Add one layer of Toxic Spikes from a qualifying physical hit for Toxic Debris, up to the existing cap. Roll Cursed Body at the damaging-hit boundary and reuse Disable eligibility and application with the correct executed move, excluding Struggle and delayed hits. Probe non-contact and multi-hit cases, Substitute, a lethal hit, hazard caps and failed rolls. |
+| Toxic Chain, Toxic Debris, Cursed Body | Toxic Chain has a status roll in the contact-reaction helper. Toxic Debris and Cursed Body have identities and reusable hazard and restriction code. | Run Toxic Chain from a damaging-hit hook independent of contact, subject to Shield Dust and equivalent secondary protection. Add one layer of Toxic Spikes from a qualifying physical hit for Toxic Debris, up to the existing cap. Roll Cursed Body at the damaging-hit boundary and apply Disable to the attacker's recorded last move, using the hitting move for the Struggle and delayed-hit exclusions. Probe non-contact and multi-hit cases, Substitute, a lethal hit, hazard caps and failed rolls. |
 | Electromorphosis | The mechanic has an identity. The two-turn move charge state models a different effect. | Apply the charge condition on a damaging hit and share the condition with the Charge move and Wind Power when those mechanics are added. Use it in the Electric BasePower event and consume it at the pinned move boundary. Test repeated activation, switch clearing, failed or immune Electric attacks, and hits on a Substitute. |
 | Cute Charm | Contact dispatch exists. The boolean gender field and curated parser cannot represent all three battle eligibility cases. | Project male, female and genderless identity, and implement a source-linked infatuation condition shared with Attract. Attempt application after a qualifying contact hit with an explicit PRNG key. Validate gender eligibility, contact protection, before-action failure, and cleanup on switch or faint. |
+
+#### Targeting, status and stat hook sites
+
+- **Scrappy and Mind's Eye.** Set a transient immunity policy after type
+  conversion in `prepare_hit_move`. Pass it into both the early
+  `move_immune_from_fields` query and the hit-time
+  `hit_type_effectiveness` calculation. Put the Ghost exception in the
+  shared per-type lookup so both paths preserve the other type's factor
+  and agree with downstream item checks. In `move_accuracy_from_fields`,
+  extend the existing Keen Eye evasion predicate to Mind's Eye so the
+  user's own accuracy stage and the move's defense-stage policy stay intact.
+  Extend `stat_effects._accuracy_stage` for Mind's Eye's accuracy-drop
+  protection and retain Scrappy's entry Intimidate case in `start_ability`.
+  [Type effectiveness](../../ninjax/calculations/type_effectiveness.py) ·
+  [Accuracy](../../ninjax/moves/properties.py) ·
+  [Stat effects](../../ninjax/side/stat_effects.py)
+- **Magic Bounce.** Add an explicit target scope to move metadata where
+  self, field, opposing Pokémon and opposing side need different
+  routing. At `_apply_immediate_move`, factor a one-pass pre-accuracy
+  TryHit gate after move prerequisites and semi-invulnerability. Reuse
+  the gate in the prechecked `_resolve_and_hit` path. Match the pinned
+  ordering against Protect, immunities and absorption. A bounce
+  dispatches at most one fresh hit attempt using the reflector as the
+  actor and the original user or their side as the target. Carry a
+  bounce marker and explicit Prankster provenance. Give the reflected
+  attempt its own effective properties, accuracy and source attribution,
+  then restore the outer attempt's bookkeeping. Fold in
+  `reflected_switching_source`, `_parting_shot` and `_status_residual`
+  so a single gate owns reflection and the reflected move can still
+  request the correct pivot or drag.
+  [Immediate and prechecked routing](../../ninjax/moves/routing.py) ·
+  [Status dispatch](../../ninjax/moves/status.py) ·
+  [Forced switching](../../ninjax/battle/switching.py)
+- **Mirror Armor and Flower Veil stat protection.** Use
+  `stat_effects.stat_changes` and `reduce_boosts` as the stage mutation
+  boundary. Carry the actual source and effect, plus any move-scoped
+  target ability, through the vector scan. Filter each opposing drop
+  before mutating stages, including accuracy/evasion. For Mirror Armor,
+  apply eligible reflected drops to the source through a bounded
+  second application, with a reflection marker and separate result for
+  the original target. Parting Shot needs that result to distinguish
+  reflection from an ordinary no-change failure. For Flower Veil, check
+  the target's current Grass typing. `opposing_drop_response` should
+  still see only stage reductions that were actually committed.
+  Supply explicit source context from callers such as `start_ability`
+  for Intimidate and the entry-hazard path for Sticky Web.
+  [Stage mutation](../../ninjax/side/stat_effects.py) ·
+  [Entry abilities](../../ninjax/ability_effects.py)
+- **Corrosion, Flower Veil, Synchronize and Poison Puppeteer status
+  reactions.** Make `status_effects.set_status` share an eligibility
+  result with `_generic_status_move` so the move's outcome agrees with
+  the actual application. Carry a valid source slot, cause or effect
+  kind, and move-scoped target ability into the status check. Extend
+  `BattleState.is_status_immune` so Corrosion skips only the Poison/Steel
+  status immunity component. Add Flower Veil's Grass and source checks
+  here and its drowsiness prevention in
+  `side.residual_conditions._opposing_condition`, where Yawn is installed.
+  In `set_status`, expose an applied-status result immediately after the
+  status write so reactions can distinguish a blocked attempt from one
+  followed by an immediate cure. Use a non-recursive status primitive
+  for Synchronize's bounded reply and `apply_confusion` for Poison
+  Puppeteer. Check their event order against status berries and preserve
+  Rest's delayed item update. Include entry and residual callers
+  so stale move attribution cannot turn Toxic Spikes into an eligible move.
+  [Status mutation](../../ninjax/side/status_effects.py) ·
+  [Status immunity](../../ninjax/side/state.py) ·
+  [Yawn](../../ninjax/side/residual_conditions.py)
+- **Comatose.** Extract a pure sleep-like predicate taking status and
+  effective ability, then use it at the existing consumers in
+  `_property_move_failed`, `_prepare_sleep_talk` and
+  `battle.residuals.bad_dreams`. Preserve the general status-sensitive
+  power path in `damage.status_base_power` and verify direct status
+  handlers such as `_direct_status_move_rest`. The sleep counter and
+  ordinary awake check remain in `before_move`, and observations should
+  continue reading the actual major status.
+  [Move prerequisites](../../ninjax/moves/routing.py) ·
+  [Sleep Talk](../../ninjax/moves/execution.py) ·
+  [Residual effects](../../ninjax/battle/residuals.py)
+
+#### Per-hit and post-hit hook sites
+
+- **Sheer Force.** In `prepare_hit_move`, derive a per-execution
+  eligibility marker from the original move metadata before clearing or
+  masking its secondary payload. Use that marker in
+  `chain_attacker_power_modifiers` at BasePower priority 21. Gate both
+  recipients' secondary payloads in `effects.secondary_effects` and
+  remove the separate King's Rock eligibility inference. Gate the
+  appropriate after-move secondary callbacks and Life Orb recoil in
+  `moves.finalization`, using the same marker after the multi-hit scan.
+  Keep hit-time reactions such as `onDamagingHit`, primary effects,
+  and the Life Orb damage modifier on their own paths. Audit data
+  projection for eligible moves whose Showdown secondary effects use
+  callback metadata.
+  [Hit effects](../../ninjax/moves/effects.py) ·
+  [Power modifiers](../../ninjax/calculations/damage.py) ·
+  [Move finalization](../../ninjax/moves/finalization.py)
+- **Toxic Chain, Toxic Debris and Cursed Body.** Use the
+  `HitRecipient.POKEMON` path in `resolve_damaging_hit`, which calls
+  `after_every_hit` with actual HP loss. Place the hooks outside
+  `do_contact` and use a separate survival predicate for each effect.
+  Toxic Chain should attempt major status through `set_status` and
+  share secondary-protection rules with Poison Touch. Extract the
+  capped Toxic Spikes stage change from `_generic_status_move` for
+  Toxic Debris and write it onto the attacking side. For Cursed Body,
+  extract target-oriented Disable application from
+  `restrictions.apply_restriction`, carrying the last move, its remaining
+  PP, queued or currently executing action context and restriction source.
+  Avoid using the hit move as the Disable target when a caller move and
+  its payload differ. Keep the exclusion for delayed hits and test
+  lethal hits against the pinned `onDamagingHit` callbacks.
+  [Damage-hit dispatch](../../ninjax/moves/hit_resolution.py) ·
+  [Restrictions](../../ninjax/restrictions.py)
+- **Electromorphosis and Cute Charm.** Electromorphosis can set a
+  switch-cleared Electric charge flag in `after_every_hit`. Share its
+  setter with the Charge move and future Wind Power support. Read it
+  in the priority-9 BasePower chain and clear it once at move completion
+  or abortion using the pinned Electric-move rule. Account for both
+  `finish_attempt` and `move_interrupted`, and check paths that bypass
+  ordinary attempt finalization. Cute Charm belongs in `do_contact`,
+  using the effective item/ability contact gate. Give the shared
+  Attract application a real gender ID and an opposing source party
+  slot in switch-cleared state. Use `before_move` for the priority-2
+  infatuation check after confusion and before paralysis. Reuse
+  `side.trapping.clear_source_linked` as the model for departure
+  cleanup and extend the Mental Herb condition clear path. An
+  infatuation started by Attract or Cute Charm cannot transfer with
+  Baton Pass.
+  [Contact effects](../../ninjax/moves/effects.py) ·
+  [Move execution](../../ninjax/moves/execution.py) ·
+  [Source-linked cleanup](../../ninjax/side/trapping.py)
 
 ### HP, faint and item lifecycle
 
@@ -60,6 +295,104 @@ timing expectations are based on the pinned Showdown `data/abilities.ts`,
 | Magician, Pickpocket | The shared `steal_item` helper handles atomic item assignment, recipient binding and the received-item update. | Invoke it at the move-level attacker or defender reaction boundary, respectively. Use actual hit recipients for Magician and contact eligibility for Pickpocket. Apply the pinned pivot/forced-switch and Fling exclusions where applicable. Test Substitute, Sticky Hold, itemless recipients, item loss during the move, and item effects on receipt. |
 | Unburden | Item removal, consumption and swapping update the stored item and Choice state. None marks the Unburden activation. | Latch eligible use or loss of an item for the active holder and apply the Speed factor while the item slot is empty and the ability is effective. Reuse the mutation hooks to capture item loss. Check a Pokémon that starts empty-handed, items lost and regained in the same turn, suppression, acquisition, switch reset and effects on the next ordering calculation. |
 
+#### HP, faint and item hook sites
+
+- **Magic Guard.** Put a pure damage-eligibility predicate in
+  `side.queries` and call it where the effect's cause is still known.
+  `side.hp_effects._commit_indirect_hp_change` is a shared commit point
+  for signed HP changes, but its existing cause fallback collapses
+  several different effects. Pass an explicit damage policy into any
+  common gate or keep the decision at the effect site. Review hazard HP
+  loss in `battle.switching.swap_out`, residual fractions in
+  `battle.residuals`, and recoil, crash and Life Orb in
+  `moves.finalization`. Keep status and non-damaging hazard effects,
+  healing, confusion damage, Struggle recoil, direct HP assignment,
+  and explicit costs or faints separate. For example, Steel Beam's HP
+  loss is preventable while the Substitute cost is paid. Assert HP,
+  faint attribution and events together when replacing a local check.
+  [HP mutation](../../ninjax/side/hp_effects.py) ·
+  [Residual damage](../../ninjax/battle/residuals.py) ·
+  [Recoil and item damage](../../ninjax/moves/finalization.py)
+- **Moxie, Chilling Neigh, Grim Neigh, As One, Battle Bond and
+  Soul-Heart.** Extend `side.faint_effects._apply_ko_ability` using
+  the queued cause, source player and source slot from `PendingFaints`.
+  Keep the source-alive and original-slot checks, since a delayed hit
+  can land while a different Pokémon is active. Use a separate
+  `Faint` hook within `_resolve_faint` for Soul-Heart, which listens
+  to any faint and runs before the win check. The source boosts use the
+  later `AfterFaint` phase. Check that phase against the pinned
+  `resolveFaints` when one faint queues another, such as Destiny
+  Bond. Add a Battle Bond form check and a named party-slot flag,
+  following the existing `ability_once_used` pattern for Intrepid
+  Sword and Dauntless Shield. Add As One's entry and end semantics
+  through `start_ability` and the switch/faint lifecycle. Its
+  berry block already has a query in `berry_allowed`. Keep distinct
+  identities and a shared predicate for the relevant boost.
+  [Faint resolution](../../ninjax/side/faint_effects.py) ·
+  [Ability activation](../../ninjax/ability_effects.py) ·
+  [Berry eligibility](../../ninjax/side/queries.py)
+- **Berserk and Anger Shell.** Replace
+  `moves.finalization.after_move_finished` with a target-side
+  after-secondary checkpoint. Collect last real hit loss and total
+  real target loss in `resolve_multi_hit` or derive them from the
+  current `HitResults` using the hit recipient. Use the pinned
+  single-hit versus multi-hit damage input together with current
+  target HP at the callback. The threshold includes exactly half HP
+  and requires a surviving target. Extend `resolve_damaging_hit`'s
+  existing `activate_items` deferral to keep eligible single-hit
+  healing berries pending until this checkpoint, then run
+  `after_hp_change` at the appropriate update. Keep multi-hit berry
+  checks between hits and skip this reaction when Sheer Force
+  suppresses after-move secondaries. Verify the delayed attack path
+  separately because it does not use the normal hit scan.
+  [Multi-hit aggregation](../../ninjax/moves/multi_hit.py) ·
+  [Hit-time item deferral](../../ninjax/moves/hit_resolution.py) ·
+  [Finalization](../../ninjax/moves/finalization.py)
+- **Harvest and Cud Chew.** Schedule both through
+  `battle.field._late_residuals` and `battle.residuals` at the
+  pinned order-28, suborder-2 checkpoint, using the existing
+  residual order and explicit key carry. For Harvest, read the
+  active party slot's `consumed_items`, require a recoverable berry
+  and an empty held slot, then reuse `side.item_effects._recover_item`
+  or its assignment core. Verify when the received item can first
+  enter the item-update phase. For Cud Chew, record the actual EatItem
+  payload and effect source from the consumption paths, including
+  `_consume_held_item` and forced eating. Store the pending berry and
+  countdown as switch-cleared `(2, 1)` leaves. Distinguish eating
+  during action resolution from eating during residuals so the
+  countdown matches the pinned callback. At expiry, clear the payload
+  and replay it through `apply_eaten_berry` without any held-item
+  assignment or rescheduling of the same replay.
+  [Residual schedule](../../ninjax/battle/field.py) ·
+  [Item consumption and recovery](../../ninjax/side/item_effects.py)
+- **Pickpocket and Magician.** Split defender and attacker
+  after-secondary checkpoints in `finish_damaging_move`, using
+  the hit recipients and source/target party slots from the current
+  execution. Place Pickpocket in the defender checkpoint and
+  Magician in the attacker checkpoint, where the final move outcome
+  and relevant pivot or drag intent are known. Use the pinned
+  order against the other effects in those checkpoints, including
+  Life Orb. Keep per-hit Knock Off and other item changes in
+  `resolve_damaging_hit` so theft reads the resulting items.
+  Reuse the atomic `steal_item` path for transfer validation,
+  receipt effects, Choice cleanup and reveals. Share the
+  after-secondary suppression decision with Sheer Force.
+  [Move finalization](../../ninjax/moves/finalization.py) ·
+  [Item transfer](../../ninjax/side/item_effects.py)
+- **Unburden.** Set a switch-cleared flag from successful use and
+  take events in `_consume_held_item` and the validated mutation
+  paths that call `_assign_item`. Use an explicit mutation reason
+  where a raw item ID change is ambiguous. Add the factor to
+  `side.queries._speed_modifier` and use it through both
+  `BattleState.effective_speeds` and `side.queries.effective_speed`.
+  Check the stored item slot for emptiness. Suppression of a held
+  item still leaves something in that slot. Receiving an item
+  suspends the speed effect while it is held. Clear the flag
+  at the pinned ability-end and departure transitions.
+  [Item mutation](../../ninjax/side/item_effects.py) ·
+  [Speed queries](../../ninjax/side/queries.py) ·
+  [Switch reset](../../ninjax/battle/switching.py)
+
 ## Projected abilities with follow-up validation
 
 | Area | Represented path and work to validate |
@@ -68,6 +401,19 @@ timing expectations are based on the pinned Showdown `data/abilities.ts`,
 | Form and identity | Illusion, Imposter, Multitype, Disguise, Ice Face, Shields Down, Hunger Switch, Zero to Hero, Gulp Missile, Tera Shift and Tera Shell are projected. Form effects, Transform move-bank backup and Illusion-aware presentation have dedicated paths. Exercise eligibility and reversibility, including Substitute or Illusion blocking Transform, copied PP, switch restoration, delayed hits, suppression and public versus private identities. Reuse the Illusion, Tera and move-property fixtures for surrounding interactions. |
 | Once-per-battle and form entry | Intrepid Sword and Dauntless Shield use party-slot flags, and the Rusted-item forms can supply those abilities on entry. Verify entry, suppression/restart, replacement and revival, and resets for a new battle. Coordinate form identity with the [held-item design](remaining-item-design.md#projected-items-that-still-need-interaction-work). |
 | Defensive and reactive passives | Existing probes cover absorption, stage protections, contact effects and residual ordering. Sturdy has both a full-HP survival check and separate OHKO immunity. Audit all early, hit-time and delayed paths for the same effective ability and cause, including Clear Body/Full Metal Body identity and bypass, Sturdy under suppression, and Protect or Substitute interactions with damaging and Status moves. |
+
+For projected abilities, start lifecycle checks at
+`ability_effects.install_ability`, `suppress_ability` and `resume_ability`.
+Compare their callers in `battle.scheduler._refresh_action_abilities` and
+`battle.switching.swap_is_alive` for who starts or resumes the ability
+after simultaneous changes. Form and identity probes should trace
+`side.property_effects.transform`, `side.form_effects.reactive_form_update`
+and `side.illusion.apparent_slot` through `reset_switch_effects` and
+`observations.observe` so private state restoration and public
+presentation are both covered.
+[Ability lifecycle](../../ninjax/ability_effects.py) ·
+[Form effects](../../ninjax/side/form_effects.py) ·
+[Observations](../../ninjax/observations.py)
 
 ## Implementation order and evidence
 
