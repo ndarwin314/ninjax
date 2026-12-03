@@ -15,6 +15,11 @@ Commitment performs departure, resets, entry hazards and surviving entry hooks.
 The request is an action-local PyTree; it is not stored in battle state. The
 move dispatcher still commits a forced switch before the next actor proceeds.
 
+After move and switch actions, `battle.actions` resolves pending faints and
+runs the represented ability cures. Move and entry item updates run first,
+so an eligible berry or Mental Herb can consume before an ability cures the
+same condition. Cure checks read the holder's effective ability after the move.
+
 `battle.field.step_field` resolves Future Sight and Doom Desire early in the
 residual phase, using the current occupant and the original caster's party
 slot. Later phases cover side-condition updates, status cures, weather,

@@ -4,9 +4,9 @@
 
 The [Gen 9 coverage report](gen9-random-coverage.json) inventories 203 distinct
 ability candidates across 879 roles in the [pinned Random Battle
-reference](showdown-reference.md). Of these, 162 are projected and 41 are
-unprojected. At least one unprojected ability occurs in 153 roles. The opt-in
-`make_ability_pool` projects 172 names, including all 30 distinct abilities
+reference](showdown-reference.md). Of these, 170 are projected and 33 are
+unprojected. At least one unprojected ability occurs in 135 roles. The opt-in
+`make_ability_pool` projects 180 names, including all 30 distinct abilities
 in the bundled curated sets.
 Projection establishes that the supplied name resolves to an engine ID.
 Engine hooks and behavior tests describe what happens with that ID.
@@ -19,9 +19,10 @@ ally to affect in singles. The prior [ability audit](ability-audit.md),
 checks. Use the current inventory and code paths below for implementation
 planning.
 
-## Unprojected singles abilities
+## Singles ability implementation
 
-Every unprojected name in the role inventory appears below. The mechanics and
+The sections below cover every unprojected name in the role inventory and
+record completed work for recently projected groups. The mechanics and
 timing expectations are based on the pinned Showdown `data/abilities.ts`,
 `sim/battle.ts`, `sim/battle-actions.ts`, `sim/battle-queue.ts` and
 `sim/pokemon.ts`. The hook notes propose integration points in the current
@@ -36,8 +37,8 @@ singles engine.
 
 | Abilities | Current engine behavior | Remaining implementation and acceptance |
 | --- | --- | --- |
-| Mold Breaker, Teravolt, Turboblaze | `ability_against_move` honors the move's existing bypass flag, a list of breakable abilities, and an active Ability Shield. Move-defined bypass is already exercised by Sunsteel Strike and Moongeist Beam. The three abilities share an enum value and never set the flag. | Set the flag on the transient move from the effective source ability, including called moves, and emit the correct entry reveal. Split identities where reveals or flags differ. Split breakable Multiscale and Filter/Solid Rock from unbreakable Shadow Shield and Prism Armor before relying on the same bypass list. Verify ability immunities, ordinary type immunities, defensive stat/damage modifiers, contact reactions, Ability Shield and inactive items. |
-| Mycelium Might | The same move-level bypass can be reused. The queue stores integer move priority. | Apply bypass only to Status moves and add the pinned negative fractional order within the same priority bracket, using the [Custap Berry design](remaining-item-design.md#missing-singles-items). Keep integer priority available to checks such as Psychic Terrain and Upper Hand. Exercise Trick Room, a higher/lower integer bracket, Ability Shield, and fast and slow holders. |
+| Mold Breaker, Teravolt, Turboblaze | Distinct IDs share the transient bypass rule and reveal their own names on ability start. Hit routing, restrictions, confusion, major-status and stat application, forced switches, and damaging moves that remove items consult the scoped opposing ability. Explosion setup honors bypass against opposing Damp. Full Metal Body, Shadow Shield and Prism Armor keep their effects during bypass. | Finish the [bypass audit](#remaining-bypass-gaps) and general reflection checks before enabling the names in team construction. |
+| Mycelium Might | Effective Mycelium Might marks Status moves for bypass and delays their ordering by one tenth within their integer priority bracket. It keeps queued integer priority available for Psychic Terrain and Upper Hand. Called moves can inherit the bypass from the caller. | Finish reflection coverage. Validate interaction with Encore-overridden choices and the planned [Custap Berry](remaining-item-design.md#missing-singles-items). |
 | Analytic, Stakeout, Supreme Overlord | The queue tracks pending actions and actor slots, switch state stores `entry_turn`, and damage history counts fainting by side. The abilities do not consume these inputs. | For Analytic, carry whether an opposing move is still pending into the BasePower modifier. Check a foe that switches, already moved, was interrupted or has no pending move. For Stakeout, apply the appropriate Attack or Special Attack factor against a target on its first active turn. Check initial leads, hard switches and pivots against the pinned active-turn lifecycle. For Supreme Overlord, capture the side's faint count on ability start, cap it at five, and apply the pinned fixed-point BasePower table. Check later faints, re-entry, revival and ability suppression. |
 | Pressure | Ordinary PP deduction, charge release and called moves have distinct bookkeeping. | Charge the extra PP in the existing PP-use path based on the resolved target and the move's target policy. Preserve zero as the lower bound. Test a targeted miss, field and self moves, moves that call other moves, charge release, a last PP, and Leppa Berry. Reveal the ability at entry. |
 | Slow Start, Truant | Worry Seed checks the Truant identity for a target exclusion. The engine does not apply loafing or Slow Start penalties. | Add an active ability timer for Slow Start and chain the Attack and Speed factors while it runs. Verify its five active turns, entry, switch-out and suppression/reacquisition. For Truant, use a switch-cleared latch in the before-move phase and match the priority of that check against sleep, flinch and other interruptions. Exercise called moves and ability reacquisition. |
@@ -45,31 +46,28 @@ singles engine.
 
 #### Queue, move preparation and PP hook sites
 
-- **Mold Breaker, Teravolt, Turboblaze and Mycelium Might.** Use
-  `moves.routing.prepare_hit_move` as the common boundary for adding
+- **Mold Breaker, Teravolt, Turboblaze and Mycelium Might.**
+  `moves.routing.prepare_hit_move` is the common boundary for adding
   `MoveFlags.IGNORE_ABILITY` to the transient move before absorption,
   accuracy and hit routing read it. This covers the ordinary and prechecked
   hit paths, with called moves already resolved by
-  `_execute_selected_or_called_move`. Restrict the Mycelium Might flag to
-  Status moves. Keep `ability_against_move` as the shared target query
+  `_execute_selected_or_called_move`. Mycelium Might sets the flag on Status
+  moves. A called execution inherits the caller's setting before applying
+  its own source ability hook. Keep `ability_against_move` as the shared target query
   for breakable identities and Ability Shield.
-  Audit consumers that run before or bypass this boundary, particularly
-  `moves.execution._prepare_explosion` for Damp, forced-switch preparation,
-  and `moves.delayed._impact`. The delayed path needs the pinned rules
-  for when the original caster is absent. Keep the target's ordinary ability
-  available to independently scheduled reactions. Place entry reveals in
-  `ability_effects.start_ability`, with separate IDs for differently named
-  variants even where their effect predicate is shared.
+  `moves.execution._prepare_explosion` uses the same flag helper before
+  ordinary hit preparation. Keep the target's ordinary ability available to
+  independently scheduled reactions. `ability_effects.start_ability` reveals
+  each of the three Mold Breaker variants using its distinct identity.
   [Move routing](../../ninjax/moves/routing.py) ·
   [Ability queries](../../ninjax/side/queries.py)
-- **Mycelium Might ordering.** In `battle.scheduler._queue_actions`, use the
+- **Mycelium Might ordering.** `battle.scheduler._queue_actions` uses the
   selected or continued move and effective ability to compute a separate
-  same-bracket order value. Compare integer priority, fractional priority,
-  and then Speed in `battle.ordering.order_by_speed`. A small signed integer
-  can represent the pinned tenths for Mycelium Might and Custap Berry.
-  Trick Room reverses only the Speed comparison. Preserve
-  `queued_priority` for move legality and hit gates, and keep the queue's
-  existing order after an Encore override or a replacement pause.
+  same-bracket order value. `battle.ordering.order_by_speed` compares integer
+  priority, the signed modifier in tenths, and then Speed. Trick Room
+  reverses only the Speed comparison. `queued_priority` stores the integer
+  priority. Encore overrides and replacement pauses preserve the queue's
+  existing order.
   [Scheduler](../../ninjax/battle/scheduler.py) ·
   [Ordering](../../ninjax/battle/ordering.py)
 - **Analytic, Stakeout and Supreme Overlord.** Read
@@ -141,31 +139,51 @@ singles engine.
   [Move execution](../../ninjax/moves/execution.py) ·
   [Scheduler](../../ninjax/battle/scheduler.py)
 
+#### Remaining bypass gaps
+
+| Path | Audit finding and follow-up |
+| --- | --- |
+| Restrictions and confusion | Timed restrictions, Torment and both primary and secondary confusion use the move-scoped ability. Held-item reactions come before the ordinary ability update. Ability Shield preserves Aroma Veil, Oblivious and Own Tempo at application. |
+| Stat changes | Primary and secondary stat changes use the scoped ability for Clear Body, Contrary, Simple, Big Pecks and Keen Eye. Full Metal Body has its own unbreakable identity. Defiant and Competitive read the effective ability for their separate reaction to an actual drop. The shared Mirror Armor reflection path remains open. |
+| Drag and item removal | Move-driven drag passes the scoped ability into `prepare_forced_switch`, retaining Ingrain and replacement eligibility. The item-removal callbacks for Knock Off, Thief, Covet, Incinerate and Bug Bite/Pluck use the scoped Sticky Hold check. Trick and Switcheroo check Sticky Hold directly in the pinned `onTryImmunity` before attempting either item transfer. |
+| Yawn, reflection and delayed hits | Drowsiness application checks the move-scoped ability. Expiry uses the holder's ordinary sleep eligibility. Yawn reflected by a shielded Magic Bounce holder starts a fresh application on the original user. General Magic Bounce and Mirror Armor routing still need shared eligibility and source handling. The pin builds Future Sight and Doom Desire impact moves without the cast's bypass flag. Future Sight regression cases cover Filter with the Mold Breaker caster active and benched. |
+| Terrain and field targeting | Misty Terrain, Electric Terrain and Psychic Terrain use move-scoped grounding for the affected opposing Pokémon. Perish Song checks opposing Soundproof and Good as Gold per target. The singer can hear its own Perish Song. |
+| Called moves | Sleep Talk, Copycat and Metronome inherit the caller's bypass setting for the called execution. This replaces intrinsic bypass on the called move before the current source ability runs its modifier. The called setting is action-local. The pin uses a fresh move on the release of a charge started by a caller. |
+| Ability lifecycle and projection | Lead, replacement and suppression-recovery checks cover the three distinct reveals. After move and switch resolution, represented ability cures read the current effective ability after item updates. Keep the four names pending projection until the remaining reflection and ordering checks are covered. |
+
+The pinned contact callbacks for Rough Skin, Static, Flame Body, Effect Spore
+and Gooey are unbreakable. Preserve their reactions and validate them
+independently of the breakable target checks.
+
 ### Hit, status and stat reactions
 
 | Abilities | Current engine behavior | Remaining implementation and acceptance |
 | --- | --- | --- |
-| Scrappy, Mind's Eye | Intimidate special-cases Scrappy. The shared type and accuracy paths lack the other effects. | Feed the same Normal/Fighting-versus-Ghost exception to immunity routing and damage effectiveness. Preserve the other type component and independent ability/item immunities. Mind's Eye also ignores target evasion and prevents opposing accuracy drops. Test dual types, including a resisted component, self drops, and the relevant bypass interactions. |
+| Scrappy, Mind's Eye | Both use the Normal and Fighting Ghost exception in immunity and damage, including the type matchup used by Weakness Policy. Scrappy blocks Intimidate. Mind's Eye ignores target evasion and protects against opposing accuracy drops. | Projected after dual-type damage, Soundproof, Neutralizing Gas, Ability Shield, accuracy, and Intimidate checks. |
 | Magic Bounce, Mirror Armor | Magic Bounce is consulted by forced-switch and selected Status routes. Mirror Armor has a Parting Shot-specific path. | Move reflection into shared reflectable-move routing. Track a reflected execution once, clear inherited Prankster priority provenance, and preserve side-target routing, failure, protection and source attribution. Implement Mirror Armor in the source-aware stat-drop path with a recursion guard and handling for capped stages and absent or fainted sources. Test hazards, ordinary Status moves, Parting Shot, secondaries and two reflectors. |
-| Corrosion, Flower Veil, Synchronize, Poison Puppeteer | The major-status path checks target type, ability and field, with support for some move-scoped target ability reads. The shared stat code distinguishes opposing changes. | Pass source and effect through status and stat mutation. For Corrosion, bypass the relevant poison type immunity while preserving ability, terrain and damaging-hit immunities. Flower Veil protects an effective Grass-type holder in singles, including Yawn prevention and external stat drops. Synchronize attempts an eligible status on the original source after a successful application and excludes Toxic Spikes. Poison Puppeteer checks Pecharunt's qualifying move-inflicted poison before adding confusion. Test self-inflicted changes, reflected moves, immune sources, hazards, Tera typing and recursion. |
-| Comatose | Used by status immunity, several sleep-dependent move checks, status-dependent damage, Sleep Talk and Bad Dreams. | Share a sleep-like query for consumers that accept Comatose. Audit status application and curing, Rest, Hex, Dream Eater and other sleep-dependent moves. An awake action and a clear public major-status slot must coexist with the ability's sleep-like behavior. Check acquisition and suppression restrictions. |
+| Corrosion, Flower Veil | Corrosion bypasses Poison and Steel status immunity for an explicit source, including the holder's own Toxic Orb. Flower Veil protects an effective Grass-type holder from external statuses, Yawn and opposing stat drops. | Projected after poison damage and status immunity, Fling, self-inflicted status, Tera Grass, and normal and forced hazard entry checks. |
+| Synchronize, Poison Puppeteer | Synchronize replies with a qualifying status after a successful application and excludes Toxic Spikes. Poison Puppeteer adds confusion after an effective Pecharunt inflicts poison through a move. Both run before the original recipient's item update. | Projected after checks for two Synchronize holders, reply immunity, suppression, move and hazard attribution, Speed order and Lum Berry. General reflected move routing remains open. |
+| Comatose | The holder reveals Comatose on entry and can act with an empty major-status slot. Sleep-like effects use a shared query. Yawn applies drowsiness and Comatose prevents sleep at expiry. | Projected after Rest, Hex, Dream Eater, Bad Dreams, Sleep Talk, ability change and suppression checks. |
 | Sheer Force | King's Rock has a local Sheer Force eligibility check. There is no complete power and suppression path. | Identify eligible effects at move preparation, retain the power-boost marker, and skip suppressed secondaries and the correct after-move reactions. Chain 5325/4096 at the pinned BasePower priority. Test both eligible and ineligible moves, self secondaries, Life Orb recoil, King's Rock, berry updates, and multi-hit finalization. |
-| Toxic Chain, Toxic Debris, Cursed Body | Toxic Chain has a status roll in the contact-reaction helper. Toxic Debris and Cursed Body have identities and reusable hazard and restriction code. | Run Toxic Chain from a damaging-hit hook independent of contact, subject to Shield Dust and equivalent secondary protection. Add one layer of Toxic Spikes from a qualifying physical hit for Toxic Debris, up to the existing cap. Roll Cursed Body at the damaging-hit boundary and apply Disable to the attacker's recorded last move, using the hitting move for the Struggle and delayed-hit exclusions. Probe non-contact and multi-hit cases, Substitute, a lethal hit, hazard caps and failed rolls. |
+| Toxic Debris | A qualifying physical hit on the Pokémon places one layer of Toxic Spikes on the attacking side, up to two layers. | Projected after non-contact, multi-hit, Substitute, lethal hit and False Swipe at one HP checks. |
+| Toxic Chain, Cursed Body | Toxic Chain has a status roll in the contact-reaction helper. Cursed Body has an identity and reusable restriction code. | Run Toxic Chain from a damaging-hit hook independent of contact, subject to Shield Dust and equivalent secondary protection. Roll Cursed Body at the damaging-hit boundary and apply Disable to the attacker's recorded last move, using the hitting move for the Struggle and delayed-hit exclusions. Probe non-contact and multi-hit cases, Substitute, a lethal hit and failed rolls. |
 | Electromorphosis | The mechanic has an identity. The two-turn move charge state models a different effect. | Apply the charge condition on a damaging hit and share the condition with the Charge move and Wind Power when those mechanics are added. Use it in the Electric BasePower event and consume it at the pinned move boundary. Test repeated activation, switch clearing, failed or immune Electric attacks, and hits on a Substitute. |
 | Cute Charm | Contact dispatch exists. The boolean gender field and curated parser cannot represent all three battle eligibility cases. | Project male, female and genderless identity, and implement a source-linked infatuation condition shared with Attract. Attempt application after a qualifying contact hit with an explicit PRNG key. Validate gender eligibility, contact protection, before-action failure, and cleanup on switch or faint. |
 
+Focused singles cases cover the newly projected
+[hit and status abilities](../../unit_tests/test_hit_status_abilities.py) and
+[status reactions](../../unit_tests/test_status_reactions.py).
+
 #### Targeting, status and stat hook sites
 
-- **Scrappy and Mind's Eye.** Set a transient immunity policy after type
-  conversion in `prepare_hit_move`. Pass it into both the early
+- **Scrappy and Mind's Eye.** `prepare_hit_move` sets a transient immunity
+  policy after type conversion. Both the early
   `move_immune_from_fields` query and the hit-time
-  `hit_type_effectiveness` calculation. Put the Ghost exception in the
-  shared per-type lookup so both paths preserve the other type's factor
-  and agree with downstream item checks. In `move_accuracy_from_fields`,
-  extend the existing Keen Eye evasion predicate to Mind's Eye so the
-  user's own accuracy stage and the move's defense-stage policy stay intact.
-  Extend `stat_effects._accuracy_stage` for Mind's Eye's accuracy-drop
-  protection and retain Scrappy's entry Intimidate case in `start_ability`.
+  `hit_type_effectiveness` calculation use the policy in the shared per-type
+  lookup, preserving the other type's factor. `move_accuracy_from_fields`
+  treats Mind's Eye like Keen Eye for evasion and
+  `stat_effects._eligible_delta` recognizes its accuracy-drop protection.
+  `start_ability` checks Scrappy for the separate Intimidate immunity.
   [Type effectiveness](../../ninjax/calculations/type_effectiveness.py) ·
   [Accuracy](../../ninjax/moves/properties.py) ·
   [Stat effects](../../ninjax/side/stat_effects.py)
@@ -201,33 +219,31 @@ singles engine.
   for Intimidate and the entry-hazard path for Sticky Web.
   [Stage mutation](../../ninjax/side/stat_effects.py) ·
   [Entry abilities](../../ninjax/ability_effects.py)
-- **Corrosion, Flower Veil, Synchronize and Poison Puppeteer status
-  reactions.** Make `status_effects.set_status` share an eligibility
-  result with `_generic_status_move` so the move's outcome agrees with
-  the actual application. Carry a valid source slot, cause or effect
-  kind, and move-scoped target ability into the status check. Extend
-  `BattleState.is_status_immune` so Corrosion skips only the Poison/Steel
-  status immunity component. Add Flower Veil's Grass and source checks
-  here and its drowsiness prevention in
-  `side.residual_conditions._opposing_condition`, where Yawn is installed.
-  In `set_status`, expose an applied-status result immediately after the
-  status write so reactions can distinguish a blocked attempt from one
-  followed by an immediate cure. Use a non-recursive status primitive
-  for Synchronize's bounded reply and `apply_confusion` for Poison
-  Puppeteer. Check their event order against status berries and preserve
-  Rest's delayed item update. Include entry and residual callers
-  so stale move attribution cannot turn Toxic Spikes into an eligible move.
+- **Corrosion and Flower Veil.** `status_effects.status_blocked` shares
+  eligibility between `set_status` and `_generic_status_move`. The explicit
+  source supplies Corrosion or distinguishes external status for Flower Veil.
+  Corrosion changes only the Poison/Steel status immunity component.
+  Flower Veil also has an opposing-stage check and a drowsiness check at
+  `side.residual_conditions._opposing_condition`. A forced switch passes the
+  move's bypass into entry hazards and checks the entrant's Ability Shield.
+  Toxic Spikes applies ordinary poison at one layer and toxic poison at two.
   [Status mutation](../../ninjax/side/status_effects.py) ·
   [Status immunity](../../ninjax/side/state.py) ·
   [Yawn](../../ninjax/side/residual_conditions.py)
-- **Comatose.** Extract a pure sleep-like predicate taking status and
-  effective ability, then use it at the existing consumers in
-  `_property_move_failed`, `_prepare_sleep_talk` and
-  `battle.residuals.bad_dreams`. Preserve the general status-sensitive
-  power path in `damage.status_base_power` and verify direct status
-  handlers such as `_direct_status_move_rest`. The sleep counter and
-  ordinary awake check remain in `before_move`, and observations should
-  continue reading the actual major status.
+- **Synchronize and Poison Puppeteer.** `set_status` runs reactions on a
+  successful status write from the explicit active source and effect cause.
+  Synchronize uses the shared status write for a bounded reply. Poison
+  Puppeteer uses the source slot's stored species and `apply_confusion`.
+  When both trigger, they use Speed order with Trick Room and a keyed tie.
+  The reply's berry can react inside Synchronize, while the original
+  recipient's berry follows both callbacks. Toxic Spikes passes its own
+  switch cause and Rest retains its delayed item update.
+  [Status mutation](../../ninjax/side/status_effects.py)
+- **Comatose.** `ability_rules.counts_as_asleep` takes status and effective
+  ability for `_property_move_failed`, `_prepare_sleep_talk` and Bad Dreams.
+  `damage.status_base_power` also recognizes Comatose because Hex accepts
+  any major status. Rest checks the ordinary status immunity gate.
+  `before_move` and observations continue reading the actual major status.
   [Move prerequisites](../../ninjax/moves/routing.py) ·
   [Sleep Talk](../../ninjax/moves/execution.py) ·
   [Residual effects](../../ninjax/battle/residuals.py)
@@ -249,14 +265,16 @@ singles engine.
   [Hit effects](../../ninjax/moves/effects.py) ·
   [Power modifiers](../../ninjax/calculations/damage.py) ·
   [Move finalization](../../ninjax/moves/finalization.py)
-- **Toxic Chain, Toxic Debris and Cursed Body.** Use the
+- **Toxic Debris.** `after_every_hit` applies the shared capped Toxic Spikes
+  change to the attacking side on a physical hit that reaches the Pokémon.
+  The callback also runs on lethal hits and a zero-loss False Swipe at one HP.
+  [Hit reactions](../../ninjax/moves/effects.py)
+- **Toxic Chain and Cursed Body.** Use the
   `HitRecipient.POKEMON` path in `resolve_damaging_hit`, which calls
   `after_every_hit` with actual HP loss. Place the hooks outside
   `do_contact` and use a separate survival predicate for each effect.
   Toxic Chain should attempt major status through `set_status` and
-  share secondary-protection rules with Poison Touch. Extract the
-  capped Toxic Spikes stage change from `_generic_status_move` for
-  Toxic Debris and write it onto the attacking side. For Cursed Body,
+  share secondary-protection rules with Poison Touch. For Cursed Body,
   extract target-oriented Disable application from
   `restrictions.apply_restriction`, carrying the last move, its remaining
   PP, queued or currently executing action context and restriction source.

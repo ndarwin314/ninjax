@@ -10,6 +10,7 @@ from jumanji import specs
 from jumanji.env import Environment
 from jumanji.types import TimeStep, restart, termination, transition, truncation
 
+from ninjax.ability_rules import mycelium_might_applies
 from ninjax.battle.actions import decode_action, step_action
 from ninjax.battle.field import step_field
 from ninjax.battle.ordering import action_order
@@ -305,7 +306,8 @@ class Battle(Environment):
         )
         priorities = moves.priority + is_triage + is_prankster + is_gale_wings
         priorities = priorities * is_move + (1-is_move) * 7
-        first, second = action_order(key, state, priorities)
+        fractional = jnp.where(is_move & mycelium_might_applies(active.ability[:, 0], moves.move_type[:, 0]), -1, 0)
+        first, second = action_order(key, state, priorities, fractional_priority=fractional)
         volatile = state.volatile_status
         last_action = volatile.queued_move.last_action.at[first, 0].set(is_no_op[second]).at[second, 0].set(True)
         state = state.replace(volatile_status=volatile.replace(

@@ -42,22 +42,27 @@ def clear_boosts(state: BattleState, side_idx) -> BattleState:
     return set_boosts(state, side_idx, StatBoosts())
 
 
-def add_boosts(state: BattleState, side_idx, idx, val) -> BattleState:
-    """Add normal stat stages, reversing their sign for Contrary.
+def boost_delta(ability, amount):
+    """Apply Contrary and Simple before the stage change is checked or capped."""
+    factor = jnp.where(ability == AbilityEnum.CONTRARY, -1, jnp.where(ability == AbilityEnum.SIMPLE, 2, 1))
+    return jnp.asarray(amount) * factor
 
-    ``idx`` may be a scalar or an array of stat indices. ``StatBoosts`` clips
-    the resulting stages to the supported range when constructed.
-    """
-    # contrary
+
+def write_normal_boosts(state: BattleState, side_idx, idx, val) -> BattleState:
+    """Add an already resolved stage delta and record any actual reduction."""
     idx = jnp.asarray(idx)
-    val = jnp.asarray(val) * (2 * (state.ability[side_idx]!=AbilityEnum.CONTRARY)[0]-1)
-    val = val * jnp.where(state.ability[side_idx, 0] == AbilityEnum.SIMPLE, 2, 1)
+    val = jnp.asarray(val)
     if idx.ndim == 0:
         val = val.reshape(())
     old = state.boosts.normal_boosts[side_idx]
     new = StatBoosts(normal_boosts=old.at[idx].add(val), acc_boosts=state.boosts.acc_boosts[side_idx])
     state = set_boosts(state, side_idx, new)
     return remember_stat_drop(state, side_idx, jnp.any(new.normal_boosts < old))
+
+
+def add_boosts(state: BattleState, side_idx, idx, val) -> BattleState:
+    """Add normal stat stages using the holder's effective Contrary or Simple."""
+    return write_normal_boosts(state, side_idx, idx, boost_delta(state.ability[side_idx, 0], val))
 
 
 def remember_stat_drop(state, player, lowered):

@@ -12,6 +12,7 @@ import jax.numpy as jnp
 import jax.random as random
 
 from ninjax.ability_effects import underlying_ability
+from ninjax.ability_rules import counts_as_asleep, is_mold_breaker, mycelium_might_applies
 from ninjax.battle.switching import force_switch_target, forced_switch_move, reflected_switching_source
 from ninjax.enums.abilities import AbilityEnum
 from ninjax.enums.field import TerrainEnum
@@ -94,9 +95,11 @@ def do_flash_fire_from_move(key: chex.PRNGKey, state: BattleState, attacker_idx,
     return key, state.replace(volatile_status=volatile)
 
 
-def _apply_move_effects(key, state, attacker_index, move_index):
-    """Skip Struggle accuracy while sharing the downstream hit executor."""
-    key, move = prepare_hit_move(key, state, attacker_index, state.active_moves(attacker_index, move_index))
+def _apply_move_effects(key, state, attacker_index, move_index, *, move=None):
+    """Prepare the selected slot or an action-local move supplied by execution."""
+    if move is None:
+        move = state.active_moves(attacker_index, move_index)
+    key, move = prepare_hit_move(key, state, attacker_index, move)
     delayed = (move.identifier[0] == 248) | (move.identifier[0] == 353)
     return jax.lax.cond(delayed, _schedule_delayed_move, _apply_immediate_move,
                         key, state, attacker_index, move)
@@ -165,10 +168,8 @@ def _property_move_failed(state, player, move):
     ident = move.identifier[0]
     types = state.effective_types(player, include_added=True)
     target = 1 - player
-    asleep = (state.active_field('status', target)[0] == Status.SLEEP) | (
-        state.ability[target, 0] == AbilityEnum.COMATOSE)
-    user_asleep = (state.active_field('status', player)[0] == Status.SLEEP) | (
-        state.ability[player, 0] == AbilityEnum.COMATOSE)
+    asleep = counts_as_asleep(state.active_field('status', target)[0], state.ability[target, 0])
+    user_asleep = counts_as_asleep(state.active_field('status', player)[0], state.ability[player, 0])
     slot = state.active_index[player, 0]
     history = state.damage_history
     counter_category = jnp.where(ident == 68, MoveType.PHYSICAL, MoveType.SPECIAL)
@@ -331,9 +332,21 @@ def _keep_hit_category(key, state, player, move):
     return key, move
 
 
+def ignore_target_ability(state, player, move):
+    """Add source ability bypass to the transient move's existing flags."""
+    ability = state.ability[player, 0]
+    ignore = is_mold_breaker(ability) | mycelium_might_applies(ability, move.move_type)
+    return move.replace(move_flags=move.move_flags | jnp.where(ignore, int(MoveFlags.IGNORE_ABILITY), 0))
+
+
 def prepare_hit_move(key, state, player, move):
     """Prepare a transient move once for accuracy, hit routing and damage."""
     move = jax.lax.cond(state.event_context.move_id == -1, _struggle_move, effective_move, state, player, move)
+    move = ignore_target_ability(state, player, move)
+    ability = state.ability[player, 0]
+    ignores_ghost = (ability == AbilityEnum.SCRAPPY) | (ability == AbilityEnum.MINDS_EYE)
+    move = move.replace(move_flags=move.move_flags | jnp.where(
+        ignores_ghost, int(MoveFlags.IGNORE_GHOST_IMMUNITY), 0))
     identifier = move.identifier[0]
     move = jax.lax.cond(identifier == 374, _prepare_fling, _keep_fling, state, player, move)
     # Rollout doubles each successful continuation and doubles again when
@@ -442,8 +455,11 @@ def _move_hits(key: chex.PRNGKey, state: BattleState, attacker_index: int, move:
                 (state.active_field('current_hp', target)[0] > 0) &
                 (state.active_field('current_hp', attacker_index)[0] > 0))
     drag_source = jnp.where(forced, reflected_switching_source(state, attacker_index, move), attacker_index)
+    drag_ability = jnp.where(drag_source == attacker_index, ability_against_move(state, target, move)[0],
+                             state.ability[attacker_index, 0])
     key, state = force_switch_target(key, state, drag_source, wind=ident == 18,
-                                    enabled=forced | drag_hit, damaging=damaging)
+                                    enabled=forced | drag_hit, damaging=damaging, target_ability=drag_ability,
+                                    ignore_entry_ability=(drag_source == attacker_index) & move.ignore_ability[0])
     bench = jnp.any(state.roster[attacker_index] & (state.team.current_hp[attacker_index, :, 0] > 0) &
                     (jnp.arange(6) != state.active_index[attacker_index, 0]))
     shed = ident == 880
@@ -491,20 +507,12 @@ def _spiky_shield_retaliation(k, s, *, attacker_index):
     return k, s.replace(event_context=s.event_context.replace(source=source))
 
 
-def _baneful_bunker_poison(k, s, *, attacker_index):
-    """Attribute Baneful Bunker's Poison affliction to its defending user."""
-    source = s.event_context.source
-    s = s.replace(event_context=s.event_context.replace(source=jnp.asarray(1 - attacker_index, jnp.int32)))
-    k, s = set_status(k, s, attacker_index, Status.POISON)
-    return k, s.replace(event_context=s.event_context.replace(source=source))
-
-
-def _burning_bulwark_burn(k, s, *, attacker_index):
-    """Attribute Burning Bulwark's Burn affliction to its defending user."""
-    source = s.event_context.source
-    s = s.replace(event_context=s.event_context.replace(source=jnp.asarray(1 - attacker_index, jnp.int32)))
-    k, s = set_status(k, s, attacker_index, Status.BURN)
-    return k, s.replace(event_context=s.event_context.replace(source=source))
+def _protect_status(k, s, *, attacker_index, baneful):
+    """Attribute Baneful Bunker or Burning Bulwark status to its defending user."""
+    status = jnp.where(baneful, Status.POISON, Status.BURN)
+    move_id = jnp.where(baneful, 661, 908)
+    return set_status(k, s, attacker_index, status,
+                      source=1-attacker_index, cause=Cause.MOVE, move_id=move_id)
 
 
 def _silk_trap_drop(k, s, *, attacker_index):
@@ -553,7 +561,7 @@ def _prepare_normal_hit(key, state, attacker_index, move, *, absorption=None):
     branch_index = jnp.where(move.target_self & (move.move_type == MoveType.STATUS), 1, branch_index)
     # Psychic Terrain blocks opposing priority moves before absorption abilities
     # or other hit effects can activate, but only for grounded targets.
-    grounded = state.is_grounded(defender_idx)[0]
+    grounded = state.is_grounded(defender_idx, ability=ability)[0]
     priority_blocked = (((state.terrain.terrain == TerrainEnum.PSYCHIC) & grounded) |
         (ability[0] == AbilityEnum.QUEENLY_MAJESTY)) & (move.priority[0] > 0) & ~move.target_self[0]
     prankster_dark = ((state.ability[attacker_index, 0] == AbilityEnum.PRANKSTER) &
@@ -583,15 +591,14 @@ def _prepare_normal_hit(key, state, attacker_index, move, *, absorption=None):
     silk = blocked_contact & (protection_kind == ProtectionKind.SILK_TRAP)
     king = blocked_contact & (protection_kind == ProtectionKind.KINGS_SHIELD)
 
-    branch = jnp.select((spiky, baneful, bulwark, silk, king), (1, 2, 3, 4, 5), default=0)
+    branch = jnp.select((spiky, baneful | bulwark, silk, king), (1, 2, 3, 4), default=0)
 
     key, state = jax.lax.switch(
         branch,
         (
             _unchanged_key_state,
             partial(_spiky_shield_retaliation, attacker_index=attacker_index),
-            partial(_baneful_bunker_poison, attacker_index=attacker_index),
-            partial(_burning_bulwark_burn, attacker_index=attacker_index),
+            partial(_protect_status, attacker_index=attacker_index, baneful=baneful),
             partial(_silk_trap_drop, attacker_index=attacker_index),
             partial(_kings_shield_drop, attacker_index=attacker_index),
         )

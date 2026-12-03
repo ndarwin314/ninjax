@@ -14,11 +14,11 @@ from ninjax.enums.field import Terrain, TerrainEnum, TerrainEnum as T
 from ninjax.enums.items import ItemEnum
 from ninjax.enums.moves import MoveType, SecondaryEffectType
 from ninjax.enums.pokemon import StatEnum, Status, Type
-from ninjax.knowledge import remember_item
+from ninjax.knowledge import remember_ability, remember_item
 from ninjax.moves.model import Move, SECONDARY_SLOTS
 from ninjax.records.events import Cause, EventKind, emit
 from ninjax.restrictions import apply_hit_restriction
-from ninjax.side.field_conditions import set_terrain
+from ninjax.side.field_conditions import add_toxic_spikes, set_terrain
 from ninjax.side.hp_effects import apply_indirect_hp_change, take_damage_percent
 from ninjax.side.item_effects import kings_rock_flinch
 from ninjax.side.queries import ability_against_move, contact_reactions_allowed, is_powder_immune_fields
@@ -87,6 +87,19 @@ def _skip_innards_out(state):
     return state
 
 
+def _toxic_debris(state, attacker, move, ability):
+    """Place Toxic Spikes after a physical hit on the actual Pokémon."""
+    defender = 1 - attacker
+    active = ((ability == A.TOXIC_DEBRIS) & (move.move_type[0] == MoveType.PHYSICAL) &
+              (state.hazards.toxic_spikes[attacker, 0] < 2))
+    state = add_toxic_spikes(state, attacker, active)
+    original_context = state.event_context
+    state = state.replace(event_context=original_context.replace(source=jnp.asarray(defender, jnp.int32)))
+    state = remember_ability(state, defender, A.TOXIC_DEBRIS, active)
+    state = emit(state, EventKind.ABILITY, defender, detail=A.TOXIC_DEBRIS, enabled=active)
+    return state.replace(event_context=original_context)
+
+
 def after_every_hit(
         key: chex.PRNGKey,
         state: BattleState,
@@ -104,6 +117,8 @@ def after_every_hit(
     attacker_ability = abilities[attacker_idx]
     defender_alive = state.active_field('is_alive', defender_idx)
     attacker_item = state.active_field('item', attacker_idx)[0]
+    # This callback also fires on a lethal hit or False Swipe at one HP.
+    state = _toxic_debris(state, attacker_idx, move, defender_ability[0])
     #stamina
     is_stamina = (defender_ability == AbilityEnum.STAMINA) & defender_alive
     state = conditional_add_boosts(state, defender_idx, is_stamina, StatEnum.DEFENSE, 1)
@@ -214,7 +229,7 @@ def do_contact(key: chex.PRNGKey, state: BattleState, attacker_idx,
               is_flame * Status.BURN +
               is_static * Status.PARALYZE +
               is_point * Status.POISON) * triggered
-    key, state = set_status(key, state, attacker_idx, status)
+    key, state = set_status(key, state, attacker_idx, status, source=1-attacker_idx, cause=Cause.CONTACT)
 
     # attacker triggers
     is_poison_touch = attacker_ability==AbilityEnum.POISON_TOUCH
@@ -228,7 +243,8 @@ def do_contact(key: chex.PRNGKey, state: BattleState, attacker_idx,
     is_gooey = (defender_ability==AbilityEnum.GOOEY)[0] & reacts
     state = conditional_reduce_boosts(state, attacker_idx, is_gooey, StatEnum.SPEED, 1, True)
 
-    key, state = set_status(key, state, 1 - attacker_idx, status, target_ability=target_ability)
+    key, state = set_status(key, state, 1 - attacker_idx, status,
+                            target_ability=target_ability, source=attacker_idx, cause=Cause.CONTACT)
     return key, state
 
 
@@ -237,15 +253,15 @@ def _unchanged_secondary(key, state, *unused):
     return key, state
 
 
-def _secondary_status(key, state, target, status):
+def _secondary_status(key, state, target, status, ability, move_id):
     """Apply the move's represented major-status secondary."""
-    return set_status(key, state, target, jnp.reshape(status, (1,)))
+    return set_status(key, state, target, jnp.reshape(status, (1,)),
+                      target_ability=ability, source=1-target, cause=Cause.MOVE, move_id=move_id)
 
 
-def _secondary_confusion(key, state, target):
+def _secondary_confusion(key, state, target, ability):
     """Apply the move's represented confusion secondary."""
-
-    return apply_confusion(key, state, target)
+    return apply_confusion(key, state, target, target_ability=ability)
 
 
 def _apply_secondary(key, state, *, target, move, ability, index):
@@ -253,10 +269,11 @@ def _apply_secondary(key, state, *, target, move, ability, index):
     effects = move.secondaries
     status = effects.status[index]
     key, state = jax.lax.cond(status != Status.NONE,
-        _secondary_status, _unchanged_secondary, key, state, target, status)
+        _secondary_status, _unchanged_secondary, key, state, target, status, ability, move.identifier[0])
     key, state = jax.lax.cond(effects.confusion[index],
-        _secondary_confusion, _unchanged_secondary, key, state, target)
-    state = stat_changes(state, target, effects.stats[index], effects.stages[index], True)
+        _secondary_confusion, _unchanged_secondary, key, state, target, ability)
+    state = stat_changes(state, target, effects.stats[index], effects.stages[index], True,
+                         target_ability=ability)
     state = jax.lax.cond(effects.restriction[index],
         _apply_secondary_condition, _skip_hit_restriction, state, target, move, ability)
     v = state.volatile_status

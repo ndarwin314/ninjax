@@ -6,6 +6,7 @@ import jax.lax
 import jax.numpy as jnp
 from jax import lax, random
 
+from ninjax.ability_effects import update_ability_cures
 from ninjax.battle.interruptions import before_move
 from ninjax.battle.switching import swap_out
 from ninjax.battle.types import ActionType, BattleAction, Transformation
@@ -84,7 +85,7 @@ def step_move(
     player_idx: int | jax.Array,
     index: int | jax.Array,
     is_tera: bool | jax.Array, continued=False) -> tuple[jax.Array, BattleState]:
-    """Prepare a selection, charge release or Struggle for one move executor."""
+    """Resolve one move action through the post-move faint and ability updates."""
     struggle = ~jnp.asarray(continued) & (index == 4)
     key, state, index, restriction_blocked = lax.cond(struggle,
         _prepare_struggle_action,
@@ -123,7 +124,7 @@ def step_move(
         ((caller == 118) | (caller == 383)) & (v.called_move.called_move_id[player_idx, 0] != 0))
     failed &= ~((~struggle & ~jnp.asarray(continued) & ~is_interrupted) & called)
     state = state.replace(volatile_status=v.replace(move_history=v.move_history.replace(move_result=v.move_history.move_result.at[player_idx, 0].set(jnp.where(failed, MoveResult.FAILED, MoveResult.SUCCEEDED)))))
-    return key, resolve_faints(state)
+    return key, update_ability_cures(resolve_faints(state))
 
 
 def _prepare_struggle_action(key, state, player, unused_index):
@@ -198,7 +199,7 @@ def step_switch(
     key, switch_key = random.split(key)
     transfer = state.switch_transfer[player_index]
     state = state.replace(switch_transfer=state.switch_transfer.at[player_index].set(0))
-    return key, resolve_faints(swap_out(switch_key, state, player_index, index, transfer))
+    return key, update_ability_cures(resolve_faints(swap_out(switch_key, state, player_index, index, transfer)))
 
 
 def step_action(

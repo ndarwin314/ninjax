@@ -5,7 +5,7 @@ import jax
 import jax.numpy as jnp
 
 from ninjax.ability_rules import (ENTRAINMENT_BLOCKED_ABILITIES, ROLE_PLAY_BLOCKED_ABILITIES,
-    SWAP_BLOCKED_ABILITIES, TRACE_BLOCKED_ABILITIES, UNCHANGEABLE_ABILITIES)
+    SWAP_BLOCKED_ABILITIES, TRACE_BLOCKED_ABILITIES, UNCHANGEABLE_ABILITIES, is_mold_breaker)
 from ninjax.calculations.logic import quad_or
 from ninjax.enums.abilities import AbilityEnum
 from ninjax.enums.field import TerrainEnum, WeatherEnum
@@ -13,7 +13,7 @@ from ninjax.enums.items import ItemEnum
 from ninjax.enums.pokemon import StatEnum, Status, Type
 from ninjax.item_rules import ability_shield_active
 from ninjax.knowledge import remember_item
-from ninjax.records.events import EventKind, emit
+from ninjax.records.events import Cause, EventKind, emit
 from ninjax.side.field_conditions import set_terrain, set_weather
 from ninjax.side.illusion import break_illusion
 from ninjax.side.item_effects import cure_status, held_item_active, refresh_paradox
@@ -25,6 +25,51 @@ from ninjax.side.updates import conditional_add_boosts, update_active_fields
 def _identity(s):
     """Preserve the operand when a conditional effect is skipped."""
     return s
+
+
+def _cure_active_conditions(state, *, player, ability, major, confusion, taunt):
+    """Reveal the curing ability and clear only the conditions it cures."""
+    previous = state.event_context
+    state = state.replace(event_context=previous.replace(
+        source=jnp.asarray(player, jnp.int32), move_id=jnp.int32(0), cause=jnp.int32(Cause.OTHER)))
+    slot = state.active_index[player, 0]
+    state = state.replace(known_abilities=state.known_abilities.at[player, slot].set(ability))
+    state = emit(state, EventKind.ABILITY, player, detail=ability)
+    state = jax.lax.cond(major, partial(cure_status, player=player), _identity, state)
+    v = state.volatile_status
+    confusion_turns = v.confusion_turns.at[player, 0].set(jnp.where(confusion, 0, v.confusion_turns[player, 0]))
+    taunt_turns = v.restrictions.taunt_turns.at[player, 0].set(jnp.where(taunt, 0, v.restrictions.taunt_turns[player, 0]))
+    state = state.replace(volatile_status=v.replace(confusion_turns=confusion_turns,
+        restrictions=v.restrictions.replace(taunt_turns=taunt_turns)))
+    state = emit(state, EventKind.CONDITION, player, detail=12, before=1, after=0, enabled=confusion)
+    state = emit(state, EventKind.CONDITION, player, detail=269, before=1, after=0, enabled=taunt)
+    return state.replace(event_context=previous)
+
+
+def _update_ability_cures(player, state):
+    """Check the represented onUpdate cures for one surviving holder."""
+    ability = state.ability[player, 0]
+    status = state.active_field('status', player)[0]
+    major = (
+        ((status == Status.PARALYZE) & (ability == AbilityEnum.LIMBER)) |
+        ((status == Status.SLEEP) & ((ability == AbilityEnum.INSOMNIA) | (ability == AbilityEnum.VITAL_SPIRIT))) |
+        ((status == Status.FREEZE) & (ability == AbilityEnum.MAGMA_ARMOR)) |
+        (((status == Status.POISON) | (status == Status.TOXIC)) & (ability == AbilityEnum.IMMUNITY)) |
+        ((status == Status.BURN) & ((ability == AbilityEnum.WATER_VEIL) |
+                                  (ability == AbilityEnum.WATER_BUBBLE) | (ability == AbilityEnum.THERMAL_EXCHANGE))))
+    v = state.volatile_status
+    confusion = (ability == AbilityEnum.OWN_TEMPO) & (v.confusion_turns[player, 0] > 0)
+    taunt = (ability == AbilityEnum.OBLIVIOUS) & (v.restrictions.taunt_turns[player, 0] > 0)
+    ready = ((major | confusion | taunt) & (state.active_field('current_hp', player)[0] > 0) &
+             (state.winner < 0))
+    return jax.lax.cond(ready, partial(_cure_active_conditions, player=player, ability=ability,
+        major=major, confusion=confusion, taunt=taunt), _identity, state)
+
+
+@jax.jit
+def update_ability_cures(state):
+    """Run represented ability cures after the active move and item updates."""
+    return jax.lax.fori_loop(0, 2, _update_ability_cures, state)
 
 
 def underlying_ability(base_ability, override):
@@ -126,8 +171,14 @@ def start_ability(state, side_idx, entering=False):
     state = conditional_add_boosts(state, side_idx, entering & (aspect != 0), aspect, 1)
     old_source = state.event_context.source
     state = state.replace(event_context=state.event_context.replace(source=jnp.asarray(side_idx, jnp.int32)))
+    reveal_start = is_mold_breaker(ability) | (ability == AbilityEnum.COMATOSE)
+    slot = state.active_index[side_idx, 0]
+    known = state.known_abilities
+    state = state.replace(known_abilities=known.at[side_idx, slot].set(
+        jnp.where(reveal_start, ability, known[side_idx, slot])))
     state = emit(state, EventKind.ABILITY, side_idx, detail=ability,
-                 enabled=(state.weather.weather != previous_weather) | (state.terrain.terrain != previous_terrain))
+                 enabled=reveal_start | (state.weather.weather != previous_weather) |
+                         (state.terrain.terrain != previous_terrain))
     state = state.replace(event_context=state.event_context.replace(source=old_source))
     state = _royal_ability_start(state, side_idx, ability)
     return frisk(state, side_idx)

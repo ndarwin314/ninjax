@@ -14,12 +14,11 @@ from ninjax.enums.items import ItemEnum
 from ninjax.enums.field import Terrain, TerrainEnum
 from ninjax.enums.moves import MoveResult, ProtectionKind
 from ninjax.moves.routing import (
-    _baneful_bunker_poison,
     _blocked_helper,
-    _burning_bulwark_burn,
     _kings_shield_drop,
     _prepare_normal_hit,
     _prepare_accuracy,
+    _protect_status,
     _resolve_and_hit,
     _silk_trap_drop,
     move_not_drawn_in,
@@ -151,12 +150,11 @@ def test_retaliation_stat_drops_accept_inputs(neutral_type, effect, stat):
     assert out.event_context.source == state.event_context.source
 
 
-@pytest.mark.parametrize('effect,status', [(_baneful_bunker_poison, Status.POISON),
-                                       (_burning_bulwark_burn, Status.BURN)])
-def test_retaliation_status_and_key(neutral_type, effect, status):
+@pytest.mark.parametrize('baneful,status', [(True, Status.POISON), (False, Status.BURN)])
+def test_retaliation_status_and_key(neutral_type, baneful, status):
     """Status retaliation affects the attacker and returns its advanced key."""
     key, state = neutral_type
-    next_key, out = effect(key, state, attacker_index=0)
+    next_key, out = _protect_status(key, state, attacker_index=0, baneful=baneful)
     assert out.active.status[0, 0] == status
     assert out.active.status[1, 0] == Status.NONE
     assert not jnp.array_equal(jax.random.key_data(next_key), jax.random.key_data(key))

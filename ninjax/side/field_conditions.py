@@ -4,7 +4,6 @@ from functools import partial
 import jax
 import jax.numpy as jnp
 
-from ninjax.calculations.stats import StatBoosts
 from ninjax.enums.abilities import AbilityEnum as A
 from ninjax.enums.field import (
     Terrain,
@@ -16,12 +15,20 @@ from ninjax.enums.field import (
 )
 from ninjax.enums.items import ItemEnum as I
 from ninjax.enums.moves import SemiInvulnerability
-from ninjax.side.queries import effective_weather
+from ninjax.side.queries import ability_against_move, effective_weather
+from ninjax.side.stat_effects import stages
 from ninjax.side.state import BattleState, Hazards
-from ninjax.side.updates import add_boosts, clear_boosts, set_boosts
+from ninjax.side.updates import add_boosts, clear_boosts
 
 
 FIELD_CONDITION_MOVES = (54, 116, 170, 199, 219, 356, 393, 472, 478)
+
+
+def add_toxic_spikes(state, player, enabled=True):
+    """Place one layer of Toxic Spikes on a side, up to the two-layer cap."""
+    layers = state.hazards.toxic_spikes
+    count = jnp.minimum(2, layers[player, 0] + enabled)
+    return state.replace(hazards=state.hazards.replace(toxic_spikes=layers.at[player, 0].set(count)))
 
 
 def field_condition_effect(state, player, move):
@@ -99,16 +106,13 @@ def _field_status_clear_boosts(s):
     return clear_boosts(clear_boosts(s, 0), 1)
 
 
-def _field_status_defog(s, *, player):
+def _field_status_defog(s, *, player, move):
     """Lower target evasion, clear both sides' hazards and target screens."""
 
 
     target = 1-player
-    amount = jnp.where(s.ability[target, 0] == A.CONTRARY, 1, -1)
-    amount = jnp.where(s.ability[target, 0] == A.CLEAR_BODY, 0, amount)
-    boosts = StatBoosts(normal_boosts=s.boosts.normal_boosts[target],
-        acc_boosts=s.boosts.acc_boosts[target].at[1].add(amount))
-    s = set_boosts(s, target, boosts)
+    ability = ability_against_move(s, target, move)[0]
+    s = stages(s, target, 7, -1, True, target_ability=ability)
     s = clear_target_screens(s.replace(hazards=Hazards()), target, True)
     return s.replace(terrain=Terrain(T.NONE, 0))
 
@@ -164,5 +168,5 @@ def field_status(state, player, move):
     # Haze, Defog and Court Change are mutually exclusive move callbacks.
     branch = jnp.select((ident == 114, ident == 432, ident == 756), (0, 1, 2), default=3)
     return jax.lax.switch(branch,
-        (_field_status_clear_boosts, partial(_field_status_defog, player=player),
+        (_field_status_clear_boosts, partial(_field_status_defog, player=player, move=move),
          _field_status_update_field, _preserve_operand), state)

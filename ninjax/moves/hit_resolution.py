@@ -74,10 +74,7 @@ def _final_gambit_faint(state, *, attacker_idx):
 
 def _beak_blast_burn(key, state, *, attacker_idx, defender_idx):
     """Attribute the pre-move contact burn to the preparing defender."""
-    previous_source = state.event_context.source
-    state = state.replace(event_context=state.event_context.replace(source=jnp.asarray(defender_idx, jnp.int32)))
-    key, state = set_status(key, state, attacker_idx, Status.BURN)
-    return key, state.replace(event_context=state.event_context.replace(source=previous_source))
+    return set_status(key, state, attacker_idx, Status.BURN, source=defender_idx, cause=Cause.CONTACT)
 
 
 def _apply_drain(s, *, attacker_idx, defender_ability, healing):
@@ -99,20 +96,21 @@ def _run_held_hit_effects(s, *, attacker_idx, move, damage, raw_effectiveness):
     return after_hit(s, attacker_idx, move, damage, raw_effectiveness)
 
 
-def _knock_off_item(s, *, target_idx, attacker_idx):
+def _knock_off_item(s, *, target_idx, attacker_idx, holder_ability):
     """Remove the target item after a surviving Knock Off user hits."""
-    return remove_item(s, target_idx, attacker_idx)[0]
+    return remove_item(s, target_idx, attacker_idx, holder_ability=holder_ability)[0]
 
 
 def _early_item_effects(state, *, player, target, move):
     """Eat, destroy or deliver an item as a primary hit effect."""
     ident = move.identifier[0]
+    ability = ability_against_move(state, target, move)[0]
     branch = jnp.select(((ident == 450) | (ident == 365), ident == 510,
                         move.flung_item[0] != ItemEnum.NONE), (1, 2, 3), default=0)
     return jax.lax.switch(branch, (
         _identity,
-        partial(eat_opposing_berry, player=player, target=target),
-        partial(destroy_opposing_berry, player=player, target=target),
+        partial(eat_opposing_berry, player=player, target=target, holder_ability=ability),
+        partial(destroy_opposing_berry, player=player, target=target, holder_ability=ability),
         partial(apply_flung_item, target=target, item=move.flung_item[0])), state)
 
 
@@ -150,7 +148,8 @@ def resolve_damaging_hit(key, state: BattleState, attacker_idx, move: Move, hit_
 
     gravity = state.gravity_duration > 0
     raw_effectiveness, damage_effectiveness = hit_type_effectiveness(
-        move.type, defender.type_list, hit_defender.ability, state.grounding_override(1-attacker_idx), move.effectiveness_rule
+        move.type, defender.type_list, hit_defender.ability, state.grounding_override(1-attacker_idx),
+        move.effectiveness_rule, ignore_ghost_immunity=move.ignore_ghost_immunity
     )
     # Stellar attacks are neutral to ordinary targets and super effective
     # against any Terastallized target, regardless of its defensive types.
@@ -420,14 +419,15 @@ def resolve_damaging_hit(key, state: BattleState, attacker_idx, move: Move, hit_
     state = ability_contact_reaction(state, attacker_idx, hit_defender.ability[0],
                                      ~intercepted & move.contact[0] & ((actual_loss[0] > 0) | zero_damage_contact))
     # Knock Off removes the item after a real hit, only if the attacker survives.
+    holder_ability = ability_against_move(state, target_idx, move)[0]
     state = jax.lax.cond(
         (ident == 282) & ~intercepted & (state.active_field('current_hp', attacker_idx)[0] > 0),
-        partial(_knock_off_item, target_idx=target_idx, attacker_idx=attacker_idx),
+        partial(_knock_off_item, target_idx=target_idx, attacker_idx=attacker_idx, holder_ability=holder_ability),
         _identity,
         state,
     )
     state = jax.lax.cond(theft & ~intercepted,
-        partial(steal_item, recipient=attacker_idx, holder=target_idx), _identity, state)
+        partial(steal_item, recipient=attacker_idx, holder=target_idx, holder_ability=holder_ability), _identity, state)
     key, state = jax.lax.cond(
         ~intercepted | jnp.any(move.secondaries.user_stages != 0),
         partial(_run_secondary_effects, attacker_idx=attacker_idx, move=move, reached_target=~intercepted),

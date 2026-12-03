@@ -111,8 +111,6 @@ def _activate_absorb_bulb(s, *, target):
 def cure_status(state, player):
     """Clear a major status, its sleep counter and its toxic counter together."""
 
-    old = state.active_field('status', player)[0]
-    state = emit(state, EventKind.STATUS, player, before=old, after=Status.NONE, enabled=old != Status.NONE)
     state = update_active_fields(state, player, status=jnp.array([Status.NONE]), sleep_counter=jnp.zeros(1, jnp.int32))
     return state.replace(toxic_counter=state.toxic_counter.at[player, 0].set(0))
 
@@ -275,13 +273,13 @@ def clear_mental_restrictions(state, holder, enabled=True):
     return state.replace(volatile_status=v.replace(restrictions=restrictions))
 
 
-def remove_item(state, holder, source, enabled=True):
+def remove_item(state, holder, source, enabled=True, *, holder_ability=None):
     """Return ``(state, success)`` after validated removal of an active item.
 
     Failure changes no items, knowledge or events. Move-specific failure and
     ability-reveal messages belong to the caller. Removal is not consumption.
     """
-    success = jnp.asarray(enabled).reshape(()) & can_remove_item(state, holder, source)
+    success = jnp.asarray(enabled).reshape(()) & can_remove_item(state, holder, source, holder_ability=holder_ability)
     state = jax.lax.cond(success, partial(_remove_held_item, holder=holder, source=source), _identity, state)
     return state, success
 
@@ -315,11 +313,12 @@ def _steal_item(state, *, recipient, holder, item):
     return _activate_received_item(_assign_item(state, recipient, item, recipient), recipient)
 
 
-def steal_item(state, recipient, holder):
+def steal_item(state, recipient, holder, *, holder_ability=None):
     """Take a removable item into an empty living recipient's slot."""
     item = state.active_field('item', holder)[0]
     allowed = ((state.active_field('item', recipient)[0] == I.NONE) &
-               (state.active_field('current_hp', recipient)[0] > 0) & can_remove_item(state, holder, recipient) &
+               (state.active_field('current_hp', recipient)[0] > 0) &
+               can_remove_item(state, holder, recipient, holder_ability=holder_ability) &
                item_transfer_allowed(state.active_field('species', recipient)[0],
                                      state.active_field('form', recipient)[0], item))
     return jax.lax.cond(allowed, partial(_steal_item, recipient=recipient, holder=holder, item=item),
@@ -364,16 +363,17 @@ def release_fling_item(state, player, item):
     return consume(state, player, (item != I.NONE) & (state.active_field('item', player)[0] == item), eaten=False)
 
 
-def destroy_opposing_berry(state, player, target):
+def destroy_opposing_berry(state, player, target, *, holder_ability=None):
     """Remove a represented Incinerate target without recording consumption."""
     item = state.active_field('item', target)[0]
-    return remove_item(state, target, player, is_berry(item))[0]
+    return remove_item(state, target, player, is_berry(item), holder_ability=holder_ability)[0]
 
 
-def eat_opposing_berry(state, player, target):
+def eat_opposing_berry(state, player, target, *, holder_ability=None):
     """Destroy the target's removable berry and apply it to a living attacker."""
     item = state.active_field('item', target)[0]
-    state, removed = remove_item(state, target, player, is_berry(item) & (state.active_field('current_hp', player)[0] > 0))
+    eligible = is_berry(item) & (state.active_field('current_hp', player)[0] > 0)
+    state, removed = remove_item(state, target, player, eligible, holder_ability=holder_ability)
     return apply_eaten_berry(state, player, item, removed, effect_active=held_item_active(state, player))
 
 

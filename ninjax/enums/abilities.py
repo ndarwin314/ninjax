@@ -57,7 +57,6 @@ class AbilityEnum(JaxEnum):
     OVERCOAT = auto() # done
     CLEAR_BODY = auto() # i think
     WHITE_SMOKE = CLEAR_BODY
-    FULL_METAL_BODY = CLEAR_BODY
     NATURAL_CURE = auto()
     SERENE_GRACE = auto()
     SWIFT_SWIM = auto() # done
@@ -167,8 +166,6 @@ class AbilityEnum(JaxEnum):
     IRON_BARBS = ROUGH_SKIN
     ZEN_MODE = auto()
     VICTORY_STAR = auto()
-    TURBOBLAZE = MOLD_BREAKER
-    TERAVOLT = TURBOBLAZE
     AROMA_VEIL = auto()
     FLOWER_VEIL = auto()
     CHEEK_POUCH = auto()
@@ -230,8 +227,6 @@ class AbilityEnum(JaxEnum):
     PSYCHIC_SURGE = auto()
     GRASSY_SURGE = auto()
     MISTY_SURGE = auto()
-    SHADOW_SHIELD = MULTISCALE # TODO: THESE ARENT IDENTICAL BECAUSE THEY CANT BE SUPPRESSED
-    PRISM_ARMOR = SOLID_ROCK # IDK HOW WE WILL HANDLE ABILITY SUPPRESSION STUFF
     NEUROFORCE = auto()
     INTREPID_SWORD = auto()
     DAUNTLESS_SHIELD = auto()
@@ -307,3 +302,13 @@ class AbilityEnum(JaxEnum):
     EMBODY_ASPECT_HEARTHFLAME = auto()
     EMBODY_ASPECT_CORNERSTONE = auto()
     TERAFORM_ZERO = auto()
+    MYCELIUM_MIGHT = auto()
+    SHADOW_SHIELD = auto()
+    PRISM_ARMOR = auto()
+    FULL_METAL_BODY = auto()
+    TURBOBLAZE = auto()
+    TERAVOLT = auto()
+    MINDS_EYE = auto()
+    CORROSION = auto()
+    SYNCHRONIZE = auto()
+    POISON_PUPPETEER = auto()

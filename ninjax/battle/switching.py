@@ -15,7 +15,7 @@ from ninjax.ability_effects import refresh_trace_player, resume_ability, start_a
 from ninjax.calculations.type_effectiveness import calculate_effectiveness_multiplier
 from ninjax.enums.abilities import AbilityEnum
 from ninjax.enums.items import ItemEnum
-from ninjax.enums.pokemon import StatEnum, Type
+from ninjax.enums.pokemon import StatEnum, Status, Type
 from ninjax.knowledge import remember_item
 from ninjax.records.events import Cause, EventKind, emit
 from ninjax.records.hits import HitOutcome, HitRecipient, record_hit
@@ -23,7 +23,7 @@ from ninjax.side.form_effects import held_crowned_form, held_origin_form, palafi
 from ninjax.side.hp_effects import take_damage_percent
 from ninjax.side.item_effects import cure_status, update_items
 from ninjax.side.property_effects import pass_power_trick, restore_move_bank, transform
-from ninjax.side.queries import ability_against_move
+from ninjax.side.queries import ability_against_move, ability_with_bypass
 from ninjax.side.trapping import clear_source_linked
 from ninjax.side.stat_effects import conditional_reduce_boosts
 from ninjax.side.state import BattleState
@@ -101,12 +101,14 @@ def reflected_switching_source(state, attacker, move):
     return jnp.where(reflects, target, attacker)
 
 
-def force_switch_target(key, state, attacker, *, wind=True, enabled=True, damaging=False):
+def force_switch_target(key, state, attacker, *, wind=True, enabled=True, damaging=False,
+                        target_ability=None, ignore_entry_ability=False):
     """Prepare and commit one drag request for either move entry point."""
     key, state, request = jax.lax.cond(
-        enabled, partial(prepare_forced_switch, wind=wind, damaging=damaging), _no_forced_switch,
+        enabled, partial(prepare_forced_switch, wind=wind, damaging=damaging, target_ability=target_ability),
+        _no_forced_switch,
         key, state, attacker)
-    return key, execute_forced_switch(state, request)
+    return key, execute_forced_switch(state, request, ignore_entry_ability=ignore_entry_ability)
 
 
 def _wind_rider_boost(s, *, target):
@@ -143,7 +145,7 @@ def _sample_forced_switch(k, s, *, allowed, target, damaging):
     return k, s, request
 
 
-def prepare_forced_switch(key, state, attacker, *, wind=True, damaging=False):
+def prepare_forced_switch(key, state, attacker, *, wind=True, damaging=False, target_ability=None):
     """Resolve drag immunity and sample a replacement without applying entry effects.
 
     Only a successful request splits the key, preserving the selection/entry
@@ -152,7 +154,7 @@ def prepare_forced_switch(key, state, attacker, *, wind=True, damaging=False):
     check; ordinary hit routing also checks the move's sound flag.
     """
     target = 1-attacker
-    ability = state.ability[target, 0]
+    ability = state.ability[target, 0] if target_ability is None else target_ability
     wind_rider = (ability == AbilityEnum.WIND_RIDER) & wind
     rooted = state.volatile_status.residuals.ingrain[target, 0] != 0
     anchored = rooted | (ability == AbilityEnum.SUCTION_CUPS) | (ability == AbilityEnum.GUARD_DOG)
@@ -179,16 +181,16 @@ def prepare_forced_switch(key, state, attacker, *, wind=True, damaging=False):
     )
 
 
-def _commit_forced_switch(s, *, request):
+def _commit_forced_switch(s, *, request, ignore_entry_ability):
     """Apply the selected replacement with its saved entry key."""
-    return swap_out(request.entry_key, s, request.player, request.slot)
+    return swap_out(request.entry_key, s, request.player, request.slot, ignore_entry_ability=ignore_entry_ability)
 
 
-def execute_forced_switch(state, request: ForcedSwitchRequest):
+def execute_forced_switch(state, request: ForcedSwitchRequest, *, ignore_entry_ability=False):
     """Commit a prepared switch, including departure, hazards and entry hooks."""
     return jax.lax.cond(
         request.enabled,
-        partial(_commit_forced_switch, request=request),
+        partial(_commit_forced_switch, request=request, ignore_entry_ability=ignore_entry_ability),
         _identity,
         state,
     )
@@ -264,6 +266,7 @@ def swap_out(
     side_idx,
     new_active: int | jax.Array,
     transfer=0,
+    *, ignore_entry_ability=False,
 ) -> BattleState:
     """Switch one side to a team slot and apply represented entry effects.
 
@@ -344,7 +347,9 @@ def swap_out(
     active = state.combat_active[side_idx]
 
     boots = active.item == ItemEnum.HEAVY_DUTY_BOOTS
-    is_not_flying = state.is_grounded(side_idx) & ~boots
+    # A drag commits before its move ends, so entry hazards still see its bypass.
+    entry_ability = ability_with_bypass(state, side_idx, ignore_entry_ability)
+    is_not_flying = state.is_grounded(side_idx, ability=entry_ability) & ~boots
     is_not_hazard_immune = (1 - (active.ability == AbilityEnum.MAGIC_GUARD)) * ~boots
     is_poison = active.is_type(Type.POISON)
     is_poison_immune = jnp.any(active.type_list == Type.STEEL)
@@ -365,16 +370,19 @@ def swap_out(
     # so apparently if a pokemon sets webs and a pokemon with mirror armor is effected by them
     # then it applies the stat reduction to that mon, but this only happens if they are on field
     state = conditional_reduce_boosts(state, side_idx,
-        (is_not_flying * state.hazards.sticky_webs[side_idx]).reshape(()) != 0, StatEnum.SPEED, 1, False)
+        (is_not_flying * state.hazards.sticky_webs[side_idx]).reshape(()) != 0, StatEnum.SPEED, 1, False,
+        target_ability=entry_ability[0])
 
     # toxic spikes
     # only remove is poison type and not floating
     toxic_spikes = state.hazards.toxic_spikes[side_idx] * (1 - jnp.logical_and(is_poison, is_not_flying))
     toxic_spikes = state.hazards.toxic_spikes.at[side_idx].set(toxic_spikes)
     state = state.replace(hazards=state.hazards.replace(toxic_spikes=toxic_spikes))
-    # this returns 0, 5, 6 for 0, 1, 2
-    status_ = (7 - state.hazards.toxic_spikes[side_idx]) * (state.hazards.toxic_spikes[side_idx] != 0)
-    key, state = set_status(key, state, side_idx, status_ * (1-is_poison_immune) * is_not_flying)
+    layers = state.hazards.toxic_spikes[side_idx]
+    poison = jnp.select((layers >= 2, layers == 1), (Status.TOXIC, Status.POISON), default=Status.NONE)
+    status = jnp.where(~is_poison_immune & is_not_flying, poison, Status.NONE)
+    key, state = set_status(key, state, side_idx, status,
+                            source=1-side_idx, target_ability=entry_ability, cause=Cause.SWITCH, move_id=390)
 
     #check if switch in is still alive
     active_hp = state.active.current_hp[side_idx, 0]

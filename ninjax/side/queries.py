@@ -24,14 +24,17 @@ SLEEP_IMMUNE_ABILITIES = (AbilityEnum.PURIFYING_SALT, AbilityEnum.INSOMNIA, Abil
 # Breakable abilities read by the represented hit, damage and reaction paths.
 # Ability IDs are shared by aliases such as Battle Armor and Shell Armor.
 BREAKABLE_HIT_ABILITIES = (
-    A.AURA_BREAK, A.BATTLE_ARMOR, A.BULLET_PROOF, A.DAMP, A.DRY_SKIN,
-    A.DISGUISE, A.ICE_FACE, A.SIMPLE, A.EARTH_EATER, A.FILTER, A.FLASH_FIRE, A.FLUFFY, A.FUR_COAT,
+    A.AROMA_VEIL, A.AURA_BREAK, A.BATTLE_ARMOR, A.BULLET_PROOF, A.DAMP, A.DRY_SKIN,
+    A.BIG_PECKS, A.CLEAR_BODY, A.CONTRARY, A.DISGUISE, A.EARTH_EATER, A.FILTER, A.FLOWER_VEIL,
+    A.FLASH_FIRE, A.FLUFFY, A.FUR_COAT,
     A.GOOD_AS_GOLD, A.GRASS_PELT, A.HEATPROOF, A.HEAVY_METAL, A.ICE_SCALES,
-    A.IMMUNITY, A.INNER_FOCUS, A.INSOMNIA, A.LEAF_GUARD,
+    A.GUARD_DOG, A.ICE_FACE, A.IMMUNITY, A.INNER_FOCUS, A.INSOMNIA, A.KEEN_EYE, A.LEAF_GUARD,
     A.LEVITATE, A.LIGHT_METAL, A.LIGHTNING_ROD, A.LIMBER, A.MAGMA_ARMOR, A.MARVEL_SCALE, A.MOTOR_DRIVE,
-    A.MULTISCALE, A.OVERCOAT, A.PUNK_ROCK, A.PURIFYING_SALT, A.QUEENLY_MAJESTY,
+    A.MAGIC_BOUNCE, A.MINDS_EYE, A.MIRROR_ARMOR, A.MULTISCALE, A.OBLIVIOUS, A.OVERCOAT, A.OWN_TEMPO,
+    A.PUNK_ROCK, A.PURIFYING_SALT, A.QUEENLY_MAJESTY,
     A.SAND_VEIL, A.SAP_SIPPER, A.SHIELD_DUST, A.SNOW_CLOAK, A.SOUNDPROOF,
-    A.STORM_DRAIN, A.STURDY, A.TANGLED_FEET, A.THERMAL_EXCHANGE, A.TERA_SHELL, A.THICK_FAT,
+    A.SIMPLE, A.STICKY_HOLD, A.STORM_DRAIN, A.STURDY, A.SUCTION_CUPS, A.TANGLED_FEET,
+    A.THERMAL_EXCHANGE, A.TERA_SHELL, A.THICK_FAT,
     A.UNAWARE, A.VITAL_SPIRIT, A.VOLT_ABSORB, A.WATER_ABSORB, A.WATER_BUBBLE,
     A.WATER_VEIL, A.WELL_BAKED_BODY,
     A.WIND_RIDER,
@@ -40,11 +43,21 @@ BREAKABLE_HIT_ABILITIES = (
 
 def ability_against_move(state, defender, move):
     """Read the defender's ability for this hit, respecting active Ability Shield."""
+    return ability_with_bypass(state, defender, move.ignore_ability)
+
+
+def ability_with_bypass(state, defender, ignore_ability):
+    """Resolve the scoped ability of the current slot, including forced entry."""
     ability = state.ability[defender]
     item = state.active_field('item', defender)
     shield = ability_shield_active(item, state.magic_room_duration, state.volatile_status.embargo_turns[defender])
     breakable = jnp.any(ability == jnp.array(BREAKABLE_HIT_ABILITIES, dtype=jnp.int32))
-    return jnp.where(move.ignore_ability & breakable & ~shield, A.NONE, ability)
+    return jnp.where(ignore_ability & breakable & ~shield, A.NONE, ability)
+
+
+def flower_veil_protects(ability, types):
+    """Identify a Grass-type holder protected by Flower Veil in singles."""
+    return (ability == A.FLOWER_VEIL) & jnp.any(types == Type.GRASS)
 
 
 def is_floating(mon):
@@ -86,7 +99,9 @@ def move_immune_from_fields(defender_types, ability, item, move, gravity_active)
     types = jnp.where(jnp.asarray(gravity_active) & (move.type == Type.GROUND) &
                       (defender_types == Type.FLYING), Type.NONE, defender_types)
     checks_type = (move.move_type != MoveType.STATUS) | (move.identifier == 86)
-    type_immunity = (calculate_effectiveness_multiplier(move.type, types, move.effectiveness_rule) == 0) & checks_type
+    effectiveness = calculate_effectiveness_multiplier(
+        move.type, types, move.effectiveness_rule, ignore_ghost_immunity=move.ignore_ghost_immunity)
+    type_immunity = (effectiveness == 0) & checks_type
 
     levitate = ((ability == AbilityEnum.LEVITATE) | (item == ItemEnum.AIR_BALLOON)) & (move.type == Type.GROUND) & ~jnp.asarray(gravity_active) & checks_type
     return jnp.any(jnp.stack(jnp.broadcast_arrays(
@@ -154,7 +169,7 @@ def item_transfer_allowed(species, form, item):
     return known & ~(ogerpon & mask) & ~arceus_plate & ~bound_origin & ~bound_regalia
 
 
-def can_remove_item(state, holder, source):
+def can_remove_item(state, holder, source, *, holder_ability=None):
     """Check external removal, honoring effective Sticky Hold on a living holder.
 
     Self-removal bypasses Sticky Hold. Consumption uses its own helper and is
@@ -162,7 +177,8 @@ def can_remove_item(state, holder, source):
     protection, which matters for Knock Off's after-hit removal.
     """
     item = state.active_field('item', holder)[0]
-    sticky = (source != holder) & (state.active_field('current_hp', holder)[0] > 0) & (state.ability[holder, 0] == A.STICKY_HOLD)
+    ability = state.ability[holder, 0] if holder_ability is None else holder_ability
+    sticky = (source != holder) & (state.active_field('current_hp', holder)[0] > 0) & (ability == A.STICKY_HOLD)
     return (item != I.NONE) & item_transfer_allowed(state.active_field('species', holder)[0], state.active_field('form', holder)[0], item) & ~sticky
 
 

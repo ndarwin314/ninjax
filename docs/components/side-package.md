@@ -8,11 +8,11 @@ their owning submodules; the package initializer does not load effect handlers.
 | `side.state` | Immutable state types, factories, active gathers and read-only views |
 | `side.queries` | Grounding, immunities, effective weather, item eligibility and stat modifiers |
 | `side.updates` | Leaf writes, stage writes and volatile resets without reactive callbacks |
-| `side.stat_effects` | Opposing stage drops and Defiant/Competitive reactions |
-| `side.status_effects` | Status/confusion attempts, random counters and status-item reactions |
+| `side.stat_effects` | Stage-change eligibility, move-scoped protections, and Defiant/Competitive reactions |
+| `side.status_effects` | Status/confusion attempts, random counters, source-bound ability reactions and item timing |
 | `side.hp_effects` | Damage/healing, protections, HP reactions and faint recording |
 | `side.faint_effects` | Faint records, direct faints and deferred Destiny Bond resolution |
-| `side.field_conditions` | Weather and terrain setters |
+| `side.field_conditions` | Weather, terrain, and shared Toxic Spikes writes |
 | `side.item_effects` | Item mutation and update hooks built on basic state writes |
 | `side.property_effects` | Effective ability, type and moveset changes |
 | `side.form_effects` | Form changes and restoration |
@@ -33,6 +33,13 @@ Pure stage arithmetic lives in `ninjax.calculations.stats`. Public item knowledg
 `ninjax.knowledge`, independent of ability handlers. Python ability identity
 constants live in `ninjax.ability_rules`; importing them during a JAX trace does
 not initialize the state or effect modules.
+
+Move handlers pass the target ability from `side.queries.ability_against_move`
+to the checks affected by bypass. Stage transforms and protections use that
+value at the stage write. Independent reactions, such as Defiant and
+Competitive after an actual reduction, use the holder's effective ability.
+Major-status attempts also carry an explicit source for Corrosion and Flower
+Veil. Forced entry checks use the active move's bypass against the entrant.
 
 State factories retain the existing field order, shapes, dtypes and sentinel
 values. Factories bind Python shapes and dtypes with `partial`; they create JAX

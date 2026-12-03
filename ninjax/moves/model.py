@@ -212,6 +212,11 @@ class Move(ArrayTree):
         return (self.move_flags & MoveFlags.IGNORE_ABILITY) == MoveFlags.IGNORE_ABILITY
 
     @property
+    def ignore_ghost_immunity(self):
+        """Whether Normal and Fighting moves treat Ghost as neutral."""
+        return (self.move_flags & MoveFlags.IGNORE_GHOST_IMMUNITY) != 0
+
+    @property
     def bypass_substitute(self):
         """Whether move metadata explicitly bypasses Substitute."""
         return (self.move_flags & MoveFlags.BYPASS_SUBSTITUTE) == MoveFlags.BYPASS_SUBSTITUTE

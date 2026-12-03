@@ -8,6 +8,7 @@ import jax
 import jax.numpy as jnp
 import jax.random as random
 
+from ninjax.ability_rules import counts_as_asleep
 from ninjax.enums.abilities import AbilityEnum
 from ninjax.enums.field import TerrainEnum, WeatherEnum
 from ninjax.enums.items import ItemEnum as I
@@ -90,7 +91,7 @@ def _residual_fraction(state, player, phase):
     source = 1 - player
     dreams = ((state.ability[source, 0] == AbilityEnum.BAD_DREAMS) &
               (state.active_field('current_hp', source)[0] > 0) &
-              ((status == Status.SLEEP) | (ability == AbilityEnum.COMATOSE)))
+              counts_as_asleep(status, ability))
     traps = state.volatile_status.trapping
     binding = jnp.where(traps.binding_turns[player, 0] > 0,
                         1 / jnp.maximum(1, traps.binding_divisor[player, 0]), 0.)
@@ -244,8 +245,8 @@ def step_moody(key, state, order=None):
 
 
 def _apply_orb_status(k, s, *, player, status):
-    """Apply orb status."""
-    return set_status(k, s, player, jnp.asarray(status).reshape((1,)))
+    """Apply orb status from the holder itself."""
+    return set_status(k, s, player, jnp.asarray(status).reshape((1,)), source=player, cause=Cause.STATUS)
 
 
 def _unchanged_key_state(k, s):

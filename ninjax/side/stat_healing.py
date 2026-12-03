@@ -10,7 +10,7 @@ from ninjax.enums.field import WeatherEnum
 from ninjax.enums.pokemon import StatEnum
 from ninjax.records.hits import HitOutcome, record_hit
 from ninjax.side.hp_effects import take_damage_value
-from ninjax.side.queries import effective_weather
+from ninjax.side.queries import ability_against_move, effective_weather
 from ninjax.side.residual_conditions import root_healing
 from ninjax.side.stat_effects import stat_changes
 
@@ -99,20 +99,23 @@ def weather_heal(state, player, ident):
                         _identity, partial(_fail, player=player), state)
 
 
-def strength_sap(state, player):
+def strength_sap(state, player, move):
     """Heal the user from the target's staged Attack and attempt its drop."""
     target = 1 - player
     stage = state.boosts.normal_boosts[target, StatEnum.ATTACK]
     amount = jnp.floor(state.active_stats(target)[StatEnum.ATTACK] *
                        STAT_MULTIPLIER_LOOKUP[jnp.clip(stage + 6, 0, 12)]).astype(jnp.int32)
-    return jax.lax.cond(stage > -6, partial(_strength_sap_apply, player=player, target=target, amount=amount),
+    ability = ability_against_move(state, target, move)[0]
+    return jax.lax.cond(stage > -6,
+                        partial(_strength_sap_apply, player=player, target=target, amount=amount, ability=ability),
                         partial(_fail, player=target), state)
 
 
-def _strength_sap_apply(state, *, player, target, amount):
+def _strength_sap_apply(state, *, player, target, amount, ability):
     """Apply the opposing Attack drop and the user's recovery."""
     before = state.boosts.normal_boosts[target, StatEnum.ATTACK]
-    state = stat_changes(state, target, jnp.array([StatEnum.ATTACK]), jnp.array([-1]), True)
+    state = stat_changes(state, target, jnp.array([StatEnum.ATTACK]), jnp.array([-1]), True,
+                         target_ability=ability)
     old_hp = state.active_field('current_hp', player)[0]
     amount = root_healing(state, player, amount)
     ooze = state.ability[target, 0] == AbilityEnum.LIQUID_OOZE

@@ -194,7 +194,8 @@ def move_accuracy_from_fields(move, attacker_ability, defender_ability, item, fi
     # other accuracy modifiers. The three Forces of Nature storms do not.
     sun_sensitive = (move.identifier == 87) | (move.identifier == 542)
     base_accuracy = jnp.where(sun_sensitive & (weather == WeatherEnum.SUN), .5, move.accuracy)
-    ignore_evasion = move.ignore_defensive[0] | (attacker_ability[0] == AbilityEnum.KEEN_EYE)
+    ignore_evasion = (move.ignore_defensive[0] | (attacker_ability[0] == A.KEEN_EYE) |
+                      (attacker_ability[0] == A.MINDS_EYE))
     accuracy = (base_accuracy *
                 ACCURACY_MULTIPLIER_LOOKUP[6 + accuracy_stage] *
                 ACCURACY_MULTIPLIER_LOOKUP[6 - jnp.where(ignore_evasion, 0, evasion_stage)] *

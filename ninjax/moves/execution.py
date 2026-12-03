@@ -12,6 +12,7 @@ import jax.numpy as jnp
 import jax.random as random
 
 from ninjax.ability_effects import prepare_type_change
+from ninjax.ability_rules import counts_as_asleep
 from ninjax.enums.abilities import AbilityEnum
 from ninjax.enums.field import WeatherEnum
 from ninjax.enums.items import ItemEnum
@@ -20,7 +21,7 @@ from ninjax.enums.pokemon import StatEnum, Status
 from ninjax.moves.finalization import _struggle_recoil, finish_attempt
 from ninjax.moves.locked import update_lock
 from ninjax.moves.properties import effective_move
-from ninjax.moves.routing import _apply_move_effects, move_misses
+from ninjax.moves.routing import _apply_move_effects, ignore_target_ability, move_misses
 from ninjax.records.events import Cause, EventKind, emit
 from ninjax.records.hits import HitOutcome, HitResults, record_hit
 from ninjax.restrictions import gravity_blocks_move, move_blocked_at_execution
@@ -28,7 +29,7 @@ from ninjax.side.faint_effects import clear_destiny_bond, direct_faint
 from ninjax.side.form_effects import catch_gulp_missile
 from ninjax.side.item_effects import consume, held_item_active
 from ninjax.side.property_effects import _pack_bank, _unpack_bank
-from ninjax.side.queries import effective_weather, is_choice_item
+from ninjax.side.queries import ability_against_move, effective_weather, is_choice_item
 from ninjax.side.state import BattleState
 from ninjax.side.updates import add_boosts, update_active_fields
 from ninjax.teams.construction import CATALOGUE, make_move
@@ -207,9 +208,14 @@ def _block_explosion(k, s, *, damp_users, p):
     return k, record_hit(s, 0, 1-p, HitOutcome.BLOCKED), jnp.bool_(False)
 
 
-def _prepare_explosion(k, s, p, i):
+def _prepare_explosion(k, s, p, i, *, move=None):
     """Damp prevents execution; otherwise commit self-faint before the hit."""
-    damp_users = (s.ability[:, 0] == AbilityEnum.DAMP) & (s.active.current_hp[:, 0] > 0)
+    target = 1 - p
+    if move is None:
+        move = s.active_moves(p, i)
+    move = ignore_target_ability(s, p, move)
+    abilities = s.ability[:, 0].at[target].set(ability_against_move(s, target, move)[0])
+    damp_users = (abilities == AbilityEnum.DAMP) & (s.active.current_hp[:, 0] > 0)
     damp = jnp.any(damp_users)
     return jax.lax.cond(
         damp,
@@ -228,7 +234,7 @@ def _fail_selected_move(k, s, p, i, *, move):
 
 def _apply_selected_move(k, s, *, move, struggle, attacker_index, move_index):
     """Keep accuracy, immunity, status and damage resolution in one branch."""
-    return jax.lax.cond(move.implemented[0] | struggle, _apply_move_effects, move_misses,
+    return jax.lax.cond(move.implemented[0] | struggle, partial(_apply_move_effects, move=move), move_misses,
                         k, s, attacker_index, move_index)
 
 
@@ -239,7 +245,7 @@ def _clear_explosion_hp(s, *, attacker_index):
 
 
 @jax.jit
-def dispatch_selected_move(key, state, attacker_index, move_index, continued=False):
+def dispatch_selected_move(key, state, attacker_index, move_index, continued=False, *, caller_bypass=False):
     """Prepare a paid-for/called move or release, then share one hit path.
 
     The scalar ``continued`` flag bypasses initial charge setup and ordinary
@@ -266,6 +272,11 @@ def dispatch_selected_move(key, state, attacker_index, move_index, continued=Fal
     # that priority before selecting Explosion or Electro Shot preparation.
     called = (v.called_move.called_move_id[attacker_index, 0] != 0) & (
         v.called_move.called_move_id[attacker_index, 0] == move.identifier[0])
+    # A called execution starts with the caller's ignoreAbility setting.
+    # Its own effective attack ability can then set the flag during preparation.
+    caller_flags = (move.move_flags & ~int(MoveFlags.IGNORE_ABILITY)) | jnp.where(
+        caller_bypass, int(MoveFlags.IGNORE_ABILITY), 0)
+    move = move.replace(move_flags=jnp.where(called & ~jnp.asarray(continued), caller_flags, move.move_flags))
     called_blocked = called & (move_blocked_at_execution(state, attacker_index, move, called=True) |
                                gravity_blocks_move(move.identifier[0], state.gravity_duration))
     branch = jnp.select(
@@ -274,7 +285,7 @@ def dispatch_selected_move(key, state, attacker_index, move_index, continued=Fal
     key, state, ready = jax.lax.switch(
         branch,
         (_ready_selected_move, partial(_fail_selected_move, move=move),
-         _prepare_explosion, prepare_charge_move),
+         partial(_prepare_explosion, move=move), prepare_charge_move),
         key,
         state,
         attacker_index,
@@ -342,7 +353,7 @@ def _select_sleep_talk_move(k, s, *, eligible, player):
 def _prepare_sleep_talk(key, state, player, move_index):
     """Return a called slot and execution flag without entering the hit pipeline."""
     moves = state.active_moves(player)
-    asleep = (state.active.status[player, 0] == Status.SLEEP) | (state.ability[player, 0] == AbilityEnum.COMATOSE)
+    asleep = counts_as_asleep(state.active.status[player, 0], state.ability[player, 0])
     eligible = moves.sleep_talk_eligible[:, 0] & moves.implemented[:, 0] & (moves.identifier[:, 0] != 0) & (moves.identifier[:, 0] != 214)
     eligible &= jnp.arange(4) != move_index
     v = state.volatile_status
@@ -475,6 +486,8 @@ def _execute_selected_or_called_move(key, state, player, move_index, sleep_talk,
     """Select a move, dispatch once, and restore any temporary caller slot."""
     old_move = state.event_context.move_id
     old_override = state.volatile_status.queued_move.encore_overridden[player, 0]
+    caller = state.active_moves(player, move_index)
+    caller_bypass = ignore_target_ability(state, player, caller).ignore_ability[0]
     key, state, selected, ready = jax.lax.cond(sleep_talk, _prepare_sleep_talk,
         _use_selected_slot, key, state, player, move_index)
     original = state.active_moves(player, selected)
@@ -498,7 +511,7 @@ def _execute_selected_or_called_move(key, state, player, move_index, sleep_talk,
     remembered = jax.tree.map(partial(_choose_move_leaf, match=ready), active_move, state.active_moves(player, move_index))
     state = _remember_executed_move(state, move=remembered)
     key, state = jax.lax.cond(ready & ~failed,
-        partial(dispatch_selected_move, continued=continued), _unchanged_selected_move,
+        partial(dispatch_selected_move, continued=continued, caller_bypass=caller_bypass), _unchanged_selected_move,
         key, state, player, selected)
     state = jax.lax.cond(install, partial(_remember_called_continuation, player=player,
         index=selected, called=called), _identity, state)

@@ -8,7 +8,9 @@ from ninjax.enums.abilities import AbilityEnum as A
 from ninjax.enums.items import ItemEnum as I
 from ninjax.enums.moves import MoveFlags, MoveType
 from ninjax.item_rules import item_is_suppressed
+from ninjax.records.events import EventKind, emit
 from ninjax.side.item_effects import after_hp_change, consume, is_berry, mental_herb
+from ninjax.side.queries import ability_against_move
 
 
 # Scarlet/Violet move durations, separated from residual timing adjustments so
@@ -119,6 +121,11 @@ def resolve_move(move_ids, move_types, current_pp, index, *, disabled_move_id,
 
 def apply_restriction(state, attacker, move):
     """Apply a valid effect, including duration timing and Mental Herb cure."""
+    return attempt_restriction(state, attacker, move)[0]
+
+
+def attempt_restriction(state, attacker, move):
+    """Apply a timed move restriction and report whether its application failed."""
     target = 1-attacker
     v = state.volatile_status
     ident = move.identifier[0]
@@ -129,7 +136,8 @@ def apply_restriction(state, attacker, move):
     eligible = jnp.any(matching)
     selected = jnp.argmax(matching)
     encore_ok = eligible & state.active_move_field('encore_eligible', target)[selected, 0]
-    protected = (state.ability[target, 0] == A.AROMA_VEIL) | ((ident == 269) & (state.ability[target, 0] == A.OBLIVIOUS))
+    ability = ability_against_move(state, target, move)[0]
+    protected = (ability == A.AROMA_VEIL) | ((ident == 269) & (ability == A.OBLIVIOUS))
     disable = (ident == 50) & eligible & (last != 0) & (v.restrictions.disable_turns[target, 0] == 0) & ~protected
     encore = (ident == 227) & encore_ok & (last != 0) & (v.restrictions.encore_turns[target, 0] == 0) & ~protected
     taunt = (ident == 269) & (v.restrictions.taunt_turns[target, 0] == 0) & ~protected
@@ -146,26 +154,21 @@ def apply_restriction(state, attacker, move):
             encore_turns=v.restrictions.encore_turns.at[target, 0].set(jnp.where(encore, encore_duration, v.restrictions.encore_turns[target, 0])),
             taunt_turns=v.restrictions.taunt_turns.at[target, 0].set(jnp.where(taunt, taunt_duration, v.restrictions.taunt_turns[target, 0]))))
     state = state.replace(volatile_status=v)
-    herb = (disable | encore | taunt) & (state.active_field('item', target)[0] == I.MENTAL_HERB)
-    state = consume(state, target, herb)
-    v = state.volatile_status
-    return state.replace(volatile_status=v.replace(
-        restrictions=v.restrictions.replace(
-            disabled_move_id=v.restrictions.disabled_move_id.at[target, 0].set(jnp.where(herb, 0, v.restrictions.disabled_move_id[target, 0])),
-            disable_turns=v.restrictions.disable_turns.at[target, 0].set(jnp.where(herb, 0, v.restrictions.disable_turns[target, 0])),
-            encore_move_id=v.restrictions.encore_move_id.at[target, 0].set(jnp.where(herb, 0, v.restrictions.encore_move_id[target, 0])),
-            encore_turns=v.restrictions.encore_turns.at[target, 0].set(jnp.where(herb, 0, v.restrictions.encore_turns[target, 0])),
-            taunt_turns=v.restrictions.taunt_turns.at[target, 0].set(jnp.where(herb, 0, v.restrictions.taunt_turns[target, 0])))))
+    applied = disable | encore | taunt
+    failed = ((ident == 50) | (ident == 227) | (ident == 269)) & ~applied
+    state = emit(state, EventKind.CONDITION, target, detail=ident, after=1, enabled=applied)
+    return mental_herb(state, target, applied), failed
 
 
 def apply_persistent_restriction(state, attacker, move):
-    """Apply Torment to its target or Imprison to its user until departure."""
+    """Apply Torment with move-scoped protection or Imprison to the user."""
     v = state.volatile_status
     restrictions = v.restrictions
     target = 1 - attacker
     torment = move.identifier[0] == 259
+    ability = ability_against_move(state, target, move)[0]
     success = jnp.where(torment,
-        ~restrictions.tormented[target, 0] & (state.ability[target, 0] != A.AROMA_VEIL),
+        ~restrictions.tormented[target, 0] & (ability != A.AROMA_VEIL),
         ~restrictions.imprisoning[attacker, 0])
     restrictions = restrictions.replace(
         tormented=restrictions.tormented.at[target, 0].set(

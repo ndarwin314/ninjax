@@ -11,7 +11,8 @@ dimension is internal to a single battle. Batching adds a separate outer axis.
 
 1. The environment validates both players' choices against the current phase
    and legal-action masks.
-2. The scheduler orders committed choices by priority and effective Speed,
+2. The scheduler orders committed choices by integer priority, same-bracket
+   modifiers such as Mycelium Might, and effective Speed,
    binding each action to its original active slot. Actors that faint or leave
    their slots lose their queued actions. Instruct inserts a slot-bound repeat
    before the next committed choice.

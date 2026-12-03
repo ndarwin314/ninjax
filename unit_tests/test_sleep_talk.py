@@ -7,8 +7,9 @@ from ninjax.battle.actions import step_move
 from ninjax.battle.environment import Battle
 from ninjax.battle.types import ActionType, BattleAction
 from ninjax.enums.abilities import AbilityEnum as A
+from ninjax.enums.items import ItemEnum as I
 from ninjax.enums.moves import MoveResult
-from ninjax.enums.pokemon import Status, Type
+from ninjax.enums.pokemon import StatEnum, Status, Type
 from ninjax.moves.execution import execute_sleep_talk, move_used
 from ninjax.records.hits import HitOutcome
 from ninjax.side.updates import update_active
@@ -44,6 +45,33 @@ def test_sleep_talk_calls_move_without_spending_called_pp(neutral_type):
     assert out.active.sleep_counter[0, 0] == 2
     assert out.volatile_status.called_move.called_move_id[0, 0] == make_move('Dragon Pulse').identifier[0]
     assert out.volatile_status.move_history.move_result[0, 0] == MoveResult.SUCCEEDED
+
+
+@pytest.mark.jit
+def test_sleep_talk_uses_callers_bypass_and_keeps_stored_move(neutral_type):
+    """The caller supplies ignoreAbility and the defender can keep it out with Ability Shield."""
+    key, state = neutral_type
+    state = asleep(equip_move(state, 'Sleep Talk'))
+    execute = jax.jit(execute_sleep_talk)
+    for name, source, defense, item, lands, inherent in (
+        ('Surf', A.MYCELIUM_MIGHT, A.WATER_ABSORB, I.NONE, True, False),
+        ('Surf', A.MYCELIUM_MIGHT, A.WATER_ABSORB, I.ABILITY_SHIELD, False, False),
+        ('Sunsteel Strike', A.NONE, A.STURDY, I.NONE, False, True),
+        ('Sunsteel Strike', A.MYCELIUM_MIGHT, A.STURDY, I.NONE, True, True),
+    ):
+        candidate = equip_second(state, name)
+        candidate = update_active(candidate, 0, candidate.active[0].replace(ability=jnp.array([source])))
+        candidate = update_active(candidate, 1, candidate.active[1].replace(
+            ability=jnp.array([defense]), item=jnp.array([item])))
+        stages = candidate.boosts.normal_boosts.at[0, StatEnum.ATTACK].set(6).at[1, StatEnum.DEFENSE].set(-6)
+        candidate = candidate.replace(boosts=candidate.boosts.replace(normal_boosts=stages))
+        _, out = execute(key, candidate, 0, 0)
+        hp = out.active_field('current_hp', 1)[0]
+        if defense == A.STURDY:
+            assert hp == (0 if lands else 1)
+        else:
+            assert bool(hp < candidate.active_field('current_hp', 1)[0]) == lands
+        assert bool(out.active_moves(0, 1).ignore_ability[0]) == inherent
 
 
 def test_sleep_talk_wakes_or_no_eligible_move(neutral_type):

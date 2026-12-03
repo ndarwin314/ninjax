@@ -1,5 +1,23 @@
 """Python ability identity rules safe to import during a JAX trace."""
 from ninjax.enums.abilities import AbilityEnum
+from ninjax.enums.moves import MoveType
+from ninjax.enums.pokemon import Status
+
+
+def mycelium_might_applies(ability, category):
+    """Check whether Mycelium Might affects the selected move category."""
+    return (ability == AbilityEnum.MYCELIUM_MIGHT) & (category == MoveType.STATUS)
+
+
+def is_mold_breaker(ability):
+    """Identify the three abilities that reveal themselves and bypass on any move."""
+    return ((ability == AbilityEnum.MOLD_BREAKER) | (ability == AbilityEnum.TERAVOLT) |
+            (ability == AbilityEnum.TURBOBLAZE))
+
+
+def counts_as_asleep(status, ability):
+    """Check sleep-like eligibility for effects that recognize Comatose."""
+    return (status == Status.SLEEP) | (ability == AbilityEnum.COMATOSE)
 
 
 UNCHANGEABLE_ABILITIES = (AbilityEnum.AS_ONE_CHILLING, AbilityEnum.AS_ONE_GRIM,
@@ -21,6 +39,7 @@ TRANSFORM_SUPPRESSED_ABILITIES = (
 )
 
 SWAP_BLOCKED_ABILITIES = (
+    AbilityEnum.POISON_PUPPETEER,
     AbilityEnum.EMBODY_ASPECT_TEAL, AbilityEnum.EMBODY_ASPECT_WELLSPRING,
     AbilityEnum.EMBODY_ASPECT_HEARTHFLAME, AbilityEnum.EMBODY_ASPECT_CORNERSTONE,
     AbilityEnum.TERAFORM_ZERO,
@@ -49,6 +68,7 @@ SWAP_BLOCKED_ABILITIES = (
 )
 
 ROLE_PLAY_BLOCKED_ABILITIES = (
+    AbilityEnum.POISON_PUPPETEER,
     AbilityEnum.EMBODY_ASPECT_TEAL, AbilityEnum.EMBODY_ASPECT_WELLSPRING,
     AbilityEnum.EMBODY_ASPECT_HEARTHFLAME, AbilityEnum.EMBODY_ASPECT_CORNERSTONE,
     AbilityEnum.TERAFORM_ZERO,
@@ -81,6 +101,7 @@ ROLE_PLAY_BLOCKED_ABILITIES = (
 )
 
 TRACE_BLOCKED_ABILITIES = (
+    AbilityEnum.POISON_PUPPETEER,
     AbilityEnum.EMBODY_ASPECT_TEAL, AbilityEnum.EMBODY_ASPECT_WELLSPRING,
     AbilityEnum.EMBODY_ASPECT_HEARTHFLAME, AbilityEnum.EMBODY_ASPECT_CORNERSTONE,
     AbilityEnum.TERAFORM_ZERO,
@@ -112,6 +133,7 @@ TRACE_BLOCKED_ABILITIES = (
 )
 
 ENTRAINMENT_BLOCKED_ABILITIES = (
+    AbilityEnum.POISON_PUPPETEER,
     AbilityEnum.AS_ONE_CHILLING,
     AbilityEnum.AS_ONE_GRIM,
     AbilityEnum.BATTLE_BOND,

@@ -126,7 +126,9 @@ def compute_base_power(
     independently of critical-hit and Unaware damage-stat adjustments.
     """
     if raw_effectiveness is None:
-        raw_effectiveness = calculate_effectiveness_multiplier(move.type, defender.type_list, move.effectiveness_rule)
+        raw_effectiveness = calculate_effectiveness_multiplier(
+            move.type, defender.type_list, move.effectiveness_rule,
+            ignore_ghost_immunity=move.ignore_ghost_immunity)
     suppressed = jnp.asarray(item_suppressed) | (attacker.ability == AbilityEnum.KLUTZ)
     grounding_item = jnp.where(suppressed, ItemEnum.NONE, attacker.item)
     grounded_user = ~is_floating_fields(attacker.type_list, attacker.ability, grounding_item) | jnp.asarray(gravity_active) | rooted_user
@@ -367,12 +369,14 @@ def attacker_damage_modifier(ability, effectiveness, is_crit):
 def defender_damage_modifier(ability, move_type, category, contact, sound, effectiveness, full_hp):
     """Return one defensive ability factor, combining Fluffy's two conditions."""
     fluffy = jnp.where(move_type == Type.FIRE, 8192, 4096) // jnp.where(contact, 2, 1)
+    filter_like = (ability == AbilityEnum.FILTER) | (ability == AbilityEnum.PRISM_ARMOR)
+    multiscale_like = (ability == AbilityEnum.MULTISCALE) | (ability == AbilityEnum.SHADOW_SHIELD)
     return jnp.select(
-        ((ability == AbilityEnum.FILTER) & (effectiveness > 1),
+        (filter_like & (effectiveness > 1),
          ability == AbilityEnum.FLUFFY,
          ((ability == AbilityEnum.PUNK_ROCK) & sound) |
          ((ability == AbilityEnum.ICE_SCALES) & (category == MoveType.SPECIAL)) |
-         ((ability == AbilityEnum.MULTISCALE) & full_hp)),
+         (multiscale_like & full_hp)),
         (3072, fluffy, 2048), default=4096)
 
 
@@ -423,7 +427,8 @@ def compute_damage_multipliers(
     """
     if effectiveness is None:
         _, effectiveness = hit_type_effectiveness(
-            move.type, defender.type_list, defender.ability, gravity_active, move.effectiveness_rule
+            move.type, defender.type_list, defender.ability, gravity_active, move.effectiveness_rule,
+            ignore_ghost_immunity=move.ignore_ghost_immunity
         )
     damage = apply_weather_damage(move.identifier, base_damage, move.type, weather)
     damage = jnp.where(is_crit, damage * 3 // 2, damage)

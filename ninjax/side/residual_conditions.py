@@ -12,6 +12,7 @@ from ninjax.enums.pokemon import Status, StatEnum, Type
 from ninjax.records.events import Cause, EventKind, emit
 from ninjax.side.hp_effects import take_damage_value
 from ninjax.side.item_effects import held_item_active
+from ninjax.side.queries import ability_against_move, flower_veil_protects
 from ninjax.side.stat_effects import stat_changes
 from ninjax.side.status_effects import safeguard_blocks, set_status
 from ninjax.side.trapping import apply_linked_trap
@@ -77,11 +78,16 @@ def _opposing_condition(state, player, move):
     r = state.volatile_status.residuals
     seed = move.identifier[0] == 73
     grass = jnp.any(state.effective_types(target, include_added=True) == Type.GRASS)
+    ability = ability_against_move(state, target, move)
+    # Comatose prevents the eventual status write. Drowsiness itself can land.
+    yawn_ability = jnp.where(ability == A.COMATOSE, A.NONE, ability)
     # Electric Terrain stops drowsiness itself. Misty Terrain stops the sleep
     # attempt at expiry if it is still active then.
-    sleep_prevented = state.is_status_immune(target, jnp.array([Status.SLEEP]), check_terrain=False)[0]
-    sleep_prevented |= (state.terrain.terrain == TerrainEnum.ELECTRIC) & state.is_grounded(target)[0]
-    sleep_prevented |= (state.active_field('status', target)[0] != Status.NONE) | (state.ability[target, 0] == A.PURIFYING_SALT)
+    sleep_prevented = state.is_status_immune(
+        target, jnp.array([Status.SLEEP]), ability=yawn_ability, check_terrain=False)[0]
+    sleep_prevented |= (state.terrain.terrain == TerrainEnum.ELECTRIC) & state.is_grounded(target, ability=ability)[0]
+    sleep_prevented |= state.active_field('status', target)[0] != Status.NONE
+    sleep_prevented |= flower_veil_protects(ability, state.effective_types(target, include_added=True))[0]
     sleep_prevented |= safeguard_blocks(state, target)
     success = jnp.where(seed, (r.leech_seed[target, 0] == 0) & ~grass,
                         (r.yawn_turns[target, 0] == 0) & ~sleep_prevented)
@@ -199,8 +205,7 @@ def _expire_yawn(key, state, player):
     old = state.event_context
     state = state.replace(event_context=old.replace(source=jnp.int32(-1), move_id=jnp.int32(281), cause=jnp.int32(Cause.STATUS)))
     state = emit(state, EventKind.CONDITION, player, detail=281, before=1, after=0)
-    status = jnp.where(state.ability[player, 0] == A.PURIFYING_SALT, Status.NONE, Status.SLEEP)
-    key, state = set_status(key, state, player, jnp.array([status]))
+    key, state = set_status(key, state, player, jnp.array([Status.SLEEP]))
     return key, state.replace(event_context=old)
 
 

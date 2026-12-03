@@ -599,19 +599,16 @@ class BattleState(struct.PyTreeNode):
             types = jnp.where(transformed, jnp.zeros_like(types).at[..., 0].set(tera[..., 0]), types)
         return types
 
-    def is_status_immune(self, player, status, *, ability=None, check_terrain=True):
+    def is_status_immune(self, player, status, *, ability=None, check_terrain=True, ignore_poison_typing=False):
         """Check status immunity using active types, ability, item and field."""
         types = self.effective_types(player, include_added=True)
         abilities = self.ability
         if ability is None:
             ability = abilities[player]
-        item = self.active_field('item', player)
-        suppressed = item_is_suppressed(ability, self.magic_room_duration, self.volatile_status.embargo_turns[player])
-        item = jnp.where(suppressed, ItemEnum.NONE, item)
         sunny = effective_weather(self.weather.weather, abilities, self.active_field('current_hp')) == WeatherEnum.SUN
 
         immune = (((status == Status.POISON) | (status == Status.TOXIC)) &
-                  (jnp.any((types == Type.POISON) | (types == Type.STEEL)) |
+                  ((~jnp.asarray(ignore_poison_typing) & jnp.any((types == Type.POISON) | (types == Type.STEEL))) |
                    jnp.any(jnp.asarray(POISON_IMMUNE_ABILITIES) == ability)))
         immune |= (status == Status.PARALYZE) & (jnp.any(types == Type.ELECTRIC) | jnp.any(jnp.asarray(PARALYSIS_IMMUNE_ABILITIES) == ability))
         immune |= (status == Status.BURN) & (jnp.any(types == Type.FIRE) | jnp.any(jnp.asarray(BURN_IMMUNE_ABILITIES) == ability))
@@ -620,8 +617,7 @@ class BattleState(struct.PyTreeNode):
                          (self.active_field('current_hp')[:, 0] > 0))
         immune |= (status == Status.SLEEP) & (uproar | jnp.any(jnp.asarray(SLEEP_IMMUNE_ABILITIES) == ability))
         immune |= (ability == AbilityEnum.LEAF_GUARD) & sunny
-        rising = self.volatile_status.magnet_rise_turns[player] > 0
-        grounded = ~(is_floating_fields(types, ability, item) | rising) | self.grounding_override(player)
+        grounded = self.is_grounded(player, ability=ability)
         immune |= check_terrain & grounded & ((self.terrain.terrain == TerrainEnum.MISTY) |
                               ((self.terrain.terrain == TerrainEnum.ELECTRIC) & (status == Status.SLEEP)))
         meteor = (ability == AbilityEnum.SHIELDS_DOWN) & (self.active_identity('form', player)[0] == FormEnum.MINIOR_METEOR)
@@ -633,9 +629,10 @@ class BattleState(struct.PyTreeNode):
         rooted = ingrain if player is None else ingrain[player]
         return (rooted != 0) | (self.gravity_duration > 0)
 
-    def is_grounded(self, player):
-        """Check grounding from field overrides and airborne effects."""
-        ability = self.ability[player]
+    def is_grounded(self, player, *, ability=None):
+        """Check grounding using field overrides and the effective or move-scoped ability."""
+        if ability is None:
+            ability = self.ability[player]
         item = self.active_field('item', player)
         suppressed = item_is_suppressed(ability, self.magic_room_duration, self.volatile_status.embargo_turns[player])
         airborne = is_floating_fields(self.effective_types(player, include_added=True), ability,

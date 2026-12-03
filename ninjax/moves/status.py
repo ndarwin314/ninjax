@@ -17,9 +17,9 @@ from ninjax.moves.model import Move
 from ninjax.moves.protection import apply_protection, blocked_by_protection
 from ninjax.records.events import Cause, EventKind, emit
 from ninjax.records.hits import HitOutcome, HitRecipient, record_hit
-from ninjax.restrictions import apply_persistent_restriction, apply_restriction
+from ninjax.restrictions import apply_persistent_restriction, attempt_restriction
 from ninjax.side.faint_effects import clear_destiny_bond, direct_faint
-from ninjax.side.field_conditions import FIELD_CONDITION_MOVES, field_condition_effect, field_status, set_terrain, set_weather
+from ninjax.side.field_conditions import FIELD_CONDITION_MOVES, add_toxic_spikes, field_condition_effect, field_status, set_terrain, set_weather
 from ninjax.side.hp_effects import take_damage_percent, take_damage_value
 from ninjax.side.item_effects import after_hp_change, force_eat_berry, is_berry, recycle_item, status_berry, swap_items
 from ninjax.side.property_effects import COPY_MOVES, STAT_MOVES, TYPE_MOVES, copy_move, stat_move, transform, type_move
@@ -28,7 +28,7 @@ from ninjax.side.residual_conditions import RESIDUAL_STATUS_MOVES, apply_residua
 from ninjax.side.stat_effects import stat_changes
 from ninjax.side.stat_healing import belly_drum, stockpile, strength_sap, swallow, weather_heal
 from ninjax.side.state import BattleState, InstructRequest
-from ninjax.side.status_effects import apply_confusion, set_status
+from ninjax.side.status_effects import apply_confusion, confusion_blocked, set_status, status_blocked
 from ninjax.side.updates import update_active_fields
 
 
@@ -140,8 +140,11 @@ def do_status_move(key: chex.PRNGKey, state: BattleState, attacker_idx, move: Mo
                 stat_index=stat_index, boost_value=boost_value),
         key, state)
     source = reflected_switching_source(state, attacker_idx, move)
+    ability = jnp.where(source == attacker_idx, ability_against_move(state, 1-attacker_idx, move)[0],
+                        state.ability[attacker_idx, 0])
     return force_switch_target(key, state, source, wind=move.identifier[0] == 18,
-                               enabled=forced)
+                               enabled=forced, target_ability=ability,
+                               ignore_entry_ability=(source == attacker_idx) & move.ignore_ability[0])
 
 
 def _record_item_swap_blocked(s, *, attacker_idx):
@@ -162,19 +165,21 @@ def _status_swap_items(k, s, *, attacker_idx):
     return k, s
 
 
-def _apply_memento(s, *, attacker_idx):
+def _apply_memento(s, *, attacker_idx, move):
     """Faint even when abilities or stage limits prevent the drops."""
 
 
-    s = stat_changes(s, 1-attacker_idx, jnp.array([1, 3]), jnp.array([-2, -2]), True)
+    target = 1 - attacker_idx
+    ability = ability_against_move(s, target, move)[0]
+    s = stat_changes(s, target, jnp.array([1, 3]), jnp.array([-2, -2]), True, target_ability=ability)
     return direct_faint(s, attacker_idx, attacker_idx, Cause.SELF_KO)
 
 
-def _status_memento(k, s, *, attacker_idx):
+def _status_memento(k, s, *, attacker_idx, move):
     """Lower both offensive stats and directly faint after reaching target."""
     result = s.hit_results[0]
     reached = (result.outcome == HitOutcome.HIT) & (result.recipient == HitRecipient.POKEMON)
-    return k, jax.lax.cond(reached, partial(_apply_memento, attacker_idx=attacker_idx), _identity, s)
+    return k, jax.lax.cond(reached, partial(_apply_memento, attacker_idx=attacker_idx, move=move), _identity, s)
 
 
 def _status_destiny_bond(k, s, *, attacker_idx):
@@ -314,7 +319,7 @@ def _parting_shot(key, state, *, attacker_idx, move):
     source = reflected_switching_source(state, attacker_idx, move)
     reflected = source != attacker_idx
     target = 1 - source
-    ability = ability_against_move(state, target, move)[0]
+    ability = jnp.where(reflected, state.ability[target, 0], ability_against_move(state, target, move)[0])
     immune = (ability == AbilityEnum.SOUNDPROOF) | (ability == AbilityEnum.GOOD_AS_GOLD)
     blocked = blocked_by_protection(state, move, attacker_idx) | (
         reflected & blocked_by_protection(state, move, source))
@@ -324,7 +329,9 @@ def _parting_shot(key, state, *, attacker_idx, move):
     before = state.boosts.normal_boosts[recipient]
     context = state.event_context
     state = state.replace(event_context=context.replace(source=jnp.where(mirror, target, source)))
-    state = stat_changes(state, recipient, move.boost_stat, jnp.where(permitted, move.boost_stages, 0), True)
+    recipient_ability = jnp.where(mirror, state.ability[source, 0], ability)
+    state = stat_changes(state, recipient, move.boost_stat, jnp.where(permitted, move.boost_stages, 0),
+                         True, target_ability=recipient_ability)
     changed = jnp.any(state.boosts.normal_boosts[recipient] != before)
     # Mirror Armor also allows the pivot when the reflected drops cannot land.
     success = permitted & (changed | mirror)
@@ -345,6 +352,9 @@ def _status_residual(key, state, *, attacker_idx, move):
     reflected = ((move.move_flags[0] & MoveFlags.REFLECTABLE) != 0) & (from_side != attacker_idx)
     source = jnp.where(reflected, from_side, attacker_idx)
     target = jnp.where(move.target_self[0], source, 1-source)
+    # The reflected execution belongs to the Magic Bounce holder.
+    flags = move.move_flags & ~int(MoveFlags.IGNORE_ABILITY)
+    move = move.replace(move_flags=jnp.where(reflected, flags, move.move_flags))
     grass_seed_target = (move.identifier[0] == 73) & jnp.any(
         state.effective_types(1-attacker_idx, include_added=True) == Type.GRASS)
     blocked = reflected & (blocked_by_protection(state, move, source) |
@@ -366,7 +376,7 @@ def _special_status(key, state, *, attacker_idx, move):
         partial(belly_drum, player=attacker_idx),
         partial(stockpile, player=attacker_idx),
         partial(swallow, player=attacker_idx),
-        partial(strength_sap, player=attacker_idx),
+        partial(strength_sap, player=attacker_idx, move=move),
         partial(weather_heal, player=attacker_idx, ident=ident)), state)
 
 
@@ -425,7 +435,7 @@ def _status_move_effects(key, state, attacker_idx, move, stat_index, boost_value
         branch,
         (
             partial(_status_direct, attacker_idx=attacker_idx, move=move),
-            partial(_status_memento, attacker_idx=attacker_idx),
+            partial(_status_memento, attacker_idx=attacker_idx, move=move),
             partial(_status_swap_items, attacker_idx=attacker_idx),
             partial(_status_destiny_bond, attacker_idx=attacker_idx),
             partial(_status_substitute, attacker_idx=attacker_idx),
@@ -470,9 +480,10 @@ def use_destiny_bond(state, player):
     )
 
 
-def _apply_move_status(k, s, *, target, move):
+def _apply_move_status(k, s, *, source, target, move, ability):
     """Apply the move status effect to its selected target."""
-    return set_status(k, s, target, move.status_effect)
+    return set_status(k, s, target, move.status_effect,
+                      target_ability=ability, source=source, cause=Cause.MOVE, move_id=move.identifier[0])
 
 
 def _record_status_failure(s, *, target):
@@ -480,12 +491,12 @@ def _record_status_failure(s, *, target):
     return record_hit(s, 0, target, HitOutcome.FAILED)
 
 
-def _apply_primary_confusion(key, state, target):
+def _apply_primary_confusion(key, state, target, ability):
     """Apply a primary confusion attempt through the shared immunity/berry path."""
-    return apply_confusion(key, state, target)
+    return apply_confusion(key, state, target, target_ability=ability)
 
 
-def _skip_primary_confusion(key, state, target):
+def _skip_primary_confusion(key, state, target, ability):
     """Preserve key/state when this status move has no confusion component."""
     return key, state
 
@@ -500,11 +511,14 @@ def _generic_status_move(key, state, attacker_idx, move, stat_index, boost_value
     key, protect_key = random.split(key)
     state, guard_failed = apply_protection(state, attacker_idx, move, random.uniform(protect_key))
     target = jnp.where(move.target_self[0], attacker_idx, 1 - attacker_idx)
+    ability = jnp.where(move.target_self[0], state.ability[attacker_idx],
+                        ability_against_move(state, target, move))
     # Record these explicit failure conditions independently of HP deltas, so
     # previous-turn move results distinguish failed healing/status attempts.
     heal_failed = (move.healing_fraction[0] > 0) & (state.active.current_hp[target, 0] >= state.active.max_hp[target])
-    status_failed = (move.status_effect[0] != Status.NONE) & (
-        (state.active.status[target, 0] != Status.NONE) | state.is_status_immune(target, move.status_effect)[0])
+    status_failed = ((move.status_effect[0] != Status.NONE) &
+                     status_blocked(state, target, move.status_effect,
+                                    target_ability=ability, source=attacker_idx, cause=Cause.MOVE)[0])
     roost_succeeds = (move.identifier[0] == 355) & (state.active.current_hp[attacker_idx, 0] > 0) & (state.active.current_hp[attacker_idx, 0] < state.active.max_hp[attacker_idx])
     state = take_damage_percent(state, target, -move.healing_fraction)
     v = state.volatile_status
@@ -512,7 +526,7 @@ def _generic_status_move(key, state, attacker_idx, move, stat_index, boost_value
         v.roost[attacker_idx, 0] | (roost_succeeds & ~state.active.is_terastallized[attacker_idx, 0]))))
     key, state = jax.lax.cond(
         move.status_effect[0] != Status.NONE,
-        partial(_apply_move_status, target=target, move=move),
+        partial(_apply_move_status, source=attacker_idx, target=target, move=move, ability=ability),
         _unchanged_key_state,
         key,
         state,
@@ -520,16 +534,15 @@ def _generic_status_move(key, state, attacker_idx, move, stat_index, boost_value
 
     old_normal = state.boosts.normal_boosts[target]
     old_accuracy = state.boosts.acc_boosts[target]
-    state = stat_changes(state, target, move.boost_stat, move.boost_stages, target != attacker_idx)
+    state = stat_changes(state, target, move.boost_stat, move.boost_stages, target != attacker_idx,
+                         target_ability=ability[0])
     # Pure stat moves fail if every represented stage change was prevented.
     stat_failed = jnp.any(move.boost_stages != 0) & jnp.all(old_normal == state.boosts.normal_boosts[target]) & jnp.all(old_accuracy == state.boosts.acc_boosts[target])
     # A successful confusion attempt counts even if Lum Berry immediately cures
     # it. Conversely Swagger/Flatter can succeed solely through their boosts.
-    confusion_eligible = ((state.volatile_status.confusion_turns[target, 0] == 0) &
-        (state.ability[target, 0] != AbilityEnum.OWN_TEMPO) &
-        ~((state.terrain.terrain == TerrainEnum.MISTY) & state.is_grounded(target)[0]))
+    confusion_eligible = ~confusion_blocked(state, target, ability[0])
     key, state = jax.lax.cond(move.primary_confusion[0],
-        _apply_primary_confusion, _skip_primary_confusion, key, state, target)
+        _apply_primary_confusion, _skip_primary_confusion, key, state, target, ability[0])
     stat_success = jnp.any(move.boost_stages != 0) & ~stat_failed
     confusion_failed = move.primary_confusion[0] & ~confusion_eligible & ~stat_success
     stat_failed &= ~move.primary_confusion[0]
@@ -547,11 +560,15 @@ def _generic_status_move(key, state, attacker_idx, move, stat_index, boost_value
     state = state.replace(volatile_status=v.replace(
         defense_curl=v.defense_curl.at[attacker_idx, 0].set(curled)))
 
-    state = apply_restriction(state, attacker_idx, move)
+    state, restriction_failed = attempt_restriction(state, attacker_idx, move)
     state = set_weather(state, move.weather_effect[0], 5)
     state = set_terrain(state, move.terrain_effect[0], 5)
-    state = state.replace(perish_turns=jnp.where(move.perish_effect[0] & (state.perish_turns < 0) & (state.ability != AbilityEnum.SOUNDPROOF),
-                                                4, state.perish_turns))
+    # Perish Song checks TryHit on each Pokémon. These abilities protect only the opponent.
+    foe_ability = ability_against_move(state, 1-attacker_idx, move)[0]
+    foe_protected = (foe_ability == AbilityEnum.SOUNDPROOF) | (foe_ability == AbilityEnum.GOOD_AS_GOLD)
+    can_hear = (jnp.arange(2)[:, None] == attacker_idx) | ~foe_protected
+    state = state.replace(perish_turns=jnp.where(
+        move.perish_effect[0] & (state.perish_turns < 0) & can_hear, 4, state.perish_turns))
     # Hazard IDs encode none, Stealth Rock, Sticky Web, Spikes, and Toxic
     # Spikes. Layered hazards are capped at their represented maximum.
     hazard = move.hazard_effect[0]
@@ -559,9 +576,9 @@ def _generic_status_move(key, state, attacker_idx, move, stat_index, boost_value
         hazards=state.hazards.replace(
             stealth_rocks=state.hazards.stealth_rocks.at[target].set(state.hazards.stealth_rocks[target] | (hazard == 1)),
             sticky_webs=state.hazards.sticky_webs.at[target].set(state.hazards.sticky_webs[target] | (hazard == 2)),
-            spikes=state.hazards.spikes.at[target].set(jnp.minimum(3, state.hazards.spikes[target] + (hazard == 3))),
-            toxic_spikes=state.hazards.toxic_spikes.at[target].set(jnp.minimum(2, state.hazards.toxic_spikes[target] + (hazard == 4)))))
-    failed = guard_failed | heal_failed | status_failed | stat_failed | confusion_failed | field_failed
+            spikes=state.hazards.spikes.at[target].set(jnp.minimum(3, state.hazards.spikes[target] + (hazard == 3)))))
+    state = add_toxic_spikes(state, target, hazard == 4)
+    failed = guard_failed | heal_failed | status_failed | stat_failed | confusion_failed | field_failed | restriction_failed
     state = jax.lax.cond(failed, partial(_record_status_failure, target=target), _identity, state)
     return key, state
 

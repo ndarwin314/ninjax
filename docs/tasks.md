@@ -13,7 +13,7 @@
    inventory to select remaining Gen 9 move effects.
    [Move coverage and design](mechanics/remaining-move-design.md)
 3. **Complete ability and item interactions.** Validate existing hooks and
-   close the 41 ability and five held-item projection gaps in the pinned
+   close the 33 ability and five held-item projection gaps in the pinned
    singles format. Prioritize attack-scoped ability bypass, item suppression,
    and the shared ordering and item-history hooks.
    [Ability design](mechanics/remaining-ability-design.md) ·

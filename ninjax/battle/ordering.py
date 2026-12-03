@@ -19,17 +19,22 @@ def action_order(
     key: chex.PRNGKey,
     state: BattleState,
     priorities: jax.Array,
+    *,
+    fractional_priority: jax.Array | None = None,
 ) -> tuple[jax.Array, jax.Array]:
-    """Order priority brackets, reversing effective Speed under Trick Room."""
-    return order_by_speed(key, priorities, state.effective_speeds, state.trick_room_duration > 0)
+    """Order by priority, fractional priority in tenths, then effective Speed."""
+    return order_by_speed(key, priorities, state.effective_speeds, state.trick_room_duration > 0,
+                          fractional_priority=fractional_priority)
 
 
-def order_by_speed(key, priorities, speeds, trick_room):
-    """Choose the first player using priority, effective Speed and a tie roll."""
+def order_by_speed(key, priorities, speeds, trick_room, *, fractional_priority=None):
+    """Compare two players' priorities and Speed, reversing only Speed in Trick Room."""
     key, sub_key = random.split(key, 2)
     r = random.uniform(sub_key)
 
     priorities = jnp.array(priorities)
+    if fractional_priority is not None:
+        priorities = jnp.where(priorities[0] == priorities[1], fractional_priority, priorities)
     diff_priorities = priorities[0] != priorities[1]
     speeds = jnp.where(trick_room, -speeds, speeds)
     diff_speeds = speeds[0] != speeds[1]

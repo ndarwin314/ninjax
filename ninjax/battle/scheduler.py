@@ -6,6 +6,7 @@ import jax.numpy as jnp
 from jax import lax, random
 
 from ninjax.ability_effects import refresh_trace_player, resume_ability
+from ninjax.ability_rules import mycelium_might_applies
 from ninjax.battle.actions import step_action, step_switch
 from ninjax.battle.field import step_field
 from ninjax.battle.ordering import action_order
@@ -23,9 +24,11 @@ from ninjax.side.illusion import record_public_moves
 from ninjax.side.state import InstructRequest
 
 
-def _effective_priority(p, i, ident, *, battle):
-    """Read the effective move priority for one queued player."""
-    return effective_priority(battle, p, continuation_move(battle, p, ident, i))[0]
+def _queued_move_order(p, i, ident, *, battle):
+    """Read the selected move's integer priority and same-bracket modifier."""
+    move = continuation_move(battle, p, ident, i)
+    slows = mycelium_might_applies(battle.ability[p, 0], move.move_type[0])
+    return effective_priority(battle, p, move)[0], jnp.where(slows, -1, 0)
 
 
 def _continuation_id(volatile):
@@ -46,11 +49,12 @@ def _queue_actions(current, actions):
     indices = jnp.where(continuing, charge_indices, jnp.clip(actions.index, 0, 3))
 
     release_ids = jnp.where(continuing, continuation_id[:, 0], 0)
-    priorities = jax.vmap(partial(_effective_priority, battle=current.battle))(players, indices, release_ids)
-    priorities = jnp.where(actions.move_type == ActionType.SWITCH, 7,
-        jnp.where(((actions.move_type == ActionType.ATTACK) & (actions.index < 4)) | continuing, priorities, 0))
-    first, second = action_order(order_key, current.battle, priorities)
     attack = (actions.move_type == ActionType.ATTACK) & (actions.index < 4)
+    has_move = attack | continuing
+    priorities, fractional = jax.vmap(partial(_queued_move_order, battle=current.battle))(players, indices, release_ids)
+    priorities = jnp.where(actions.move_type == ActionType.SWITCH, 7, jnp.where(has_move, priorities, 0))
+    first, second = action_order(order_key, current.battle, priorities,
+                                 fractional_priority=jnp.where(has_move, fractional, 0))
     chosen_ids = move_ids[jnp.arange(2), indices]
     prepared = jnp.where(attack & ((chosen_ids == 264) | (chosen_ids == 690)), chosen_ids, 0)
     counter = jnp.select((attack & (chosen_ids == 68), attack & (chosen_ids == 243)),
@@ -58,7 +62,7 @@ def _queue_actions(current, actions):
     battle = current.battle.replace(volatile_status=v.replace(
         queued_move=v.queued_move.replace(
             queued_priority=priorities[:, None],
-            queued_priority_valid=(attack | continuing)[:, None],
+            queued_priority_valid=has_move[:, None],
             preparation=prepared[:, None], focus_lost=jnp.zeros((2, 1), bool))),
         damage_history=current.battle.damage_history.replace(counter_prepared=counter))
     for actor in (first, second):
