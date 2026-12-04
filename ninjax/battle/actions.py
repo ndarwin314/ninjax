@@ -31,8 +31,24 @@ def _prepare_selected_or_continued(k, s, p, i, *, continued, is_tera):
     """Choose new-selection bookkeeping or release an already charged move."""
     return lax.cond(continued,
                 _prepare_charge_release,
-                partial(_prepare_selected_callback, is_tera=is_tera),
+                partial(_prepare_selection_or_dance, is_tera=is_tera),
                 k, s, p, i)
+
+
+def _prepare_selection_or_dance(key, state, player, index, *, is_tera):
+    """External dances skip selection and Encore, but still count an action."""
+    return lax.cond(state.volatile_status.queued_move.dancer_execution[player, 0],
+        _prepare_dancer_action, partial(_prepare_selected_callback, is_tera=is_tera),
+        key, state, player, index)
+
+
+def _prepare_dancer_action(key, state, player, index):
+    """Count a copied dance without selecting a move or spending PP."""
+    v = state.volatile_status
+    history = v.move_history
+    state = state.replace(volatile_status=v.replace(move_history=history.replace(
+        active_move_actions=history.active_move_actions.at[player, 0].add(1))))
+    return key, state, jnp.asarray(index, jnp.int32), jnp.bool_(False)
 
 
 def _execute_prepared_move(k, s, p, i, *, continued, struggle):
@@ -100,7 +116,7 @@ def step_move(
     key, state, is_interrupted = before_move(key, state, player_idx, restriction_blocked=restriction_blocked,
         defrost_move=selected_move.defrost & ~struggle, sleep_usable=sleep_usable & ~jnp.asarray(continued) & ~struggle)
     key, state = jax.lax.cond(
-        is_interrupted.reshape(()), move_interrupted,
+        is_interrupted.reshape(()), partial(move_interrupted, move=selected_move, struggle=struggle),
         partial(_execute_prepared_move, continued=continued, struggle=struggle),
         key, state, player_idx, index)
     # Forced sequences use their own interruption and expiry policies.

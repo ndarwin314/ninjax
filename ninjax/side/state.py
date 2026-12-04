@@ -196,12 +196,21 @@ class ActiveAbilityState(struct.PyTreeNode):
     libero_used: Array = field(default_factory=partial(jnp.zeros, (2, 1), dtype=jnp.bool_))
     tera_shell: Array = field(default_factory=partial(jnp.zeros, (2, 1), dtype=jnp.bool_))
     flash_fire: Array = field(default_factory=partial(jnp.zeros, (2, 1), dtype=jnp.bool_))
+    supreme_overlord_fallen: Array = field(default_factory=partial(jnp.zeros, (2, 1), dtype=jnp.int32))
+    # Neutralizing Gas temporarily disables Gluttony's raised berry threshold.
+    gluttony_gas_ended: Array = field(default_factory=partial(jnp.zeros, (2, 1), dtype=jnp.bool_))
+    slow_start_turns: Array = field(default_factory=partial(jnp.zeros, (2, 1), dtype=jnp.int32))
+    truant_loaf: Array = field(default_factory=partial(jnp.zeros, (2, 1), dtype=jnp.bool_))
+    unburden: Array = field(default_factory=partial(jnp.zeros, (2, 1), dtype=jnp.bool_))
+    cud_chew_item: Array = field(default_factory=partial(jnp.zeros, (2, 1), dtype=jnp.int32))
+    cud_chew_turns: Array = field(default_factory=partial(jnp.zeros, (2, 1), dtype=jnp.int32))
 
 
 class QueuedMove(struct.PyTreeNode):
     """Pending action identity and priority, each with shape (2, 1)."""
 
     pending_move: Array = field(default_factory=partial(jnp.zeros, (2, 1), dtype=jnp.bool_))
+    dancer_execution: Array = field(default_factory=partial(jnp.zeros, (2, 1), dtype=jnp.bool_))
     pending_move_type: Array = field(default_factory=partial(jnp.zeros, (2, 1), dtype=jnp.int32))
     pending_actor_slot: Array = field(default_factory=partial(_negative_ones, (2, 1), dtype=jnp.int32))
     queued_priority: Array = field(default_factory=partial(jnp.zeros, (2, 1), dtype=jnp.int32))
@@ -211,6 +220,8 @@ class QueuedMove(struct.PyTreeNode):
     encore_overridden: Array = field(default_factory=partial(jnp.zeros, (2, 1), dtype=jnp.bool_))
     preparation: Array = field(default_factory=partial(jnp.zeros, (2, 1), dtype=jnp.int32))
     focus_lost: Array = field(default_factory=partial(jnp.zeros, (2, 1), dtype=jnp.bool_))
+    # Instruct repeats a move externally and changes Disable's initial duration.
+    external_execution: Array = field(default_factory=partial(jnp.zeros, (2, 1), dtype=jnp.bool_))
 
 
 class MoveHistory(struct.PyTreeNode):
@@ -233,6 +244,12 @@ class CalledMove(struct.PyTreeNode):
     sleep_talk_succeeded: Array = field(default_factory=partial(jnp.zeros, (2, 1), dtype=jnp.bool_))
     called_move_id: Array = field(default_factory=partial(jnp.zeros, (2, 1), dtype=jnp.int32))
     continuation_slot: Array = field(default_factory=partial(_negative_ones, (2, 1), dtype=jnp.int32))
+    # Copycat and Metronome temporarily replace their caller's move slot.
+    temporary_slot: Array = field(default_factory=partial(_negative_ones, (2, 1), dtype=jnp.int32))
+    caller_id: Array = field(default_factory=partial(jnp.zeros, (2, 1), dtype=jnp.int32))
+    caller_implemented: Array = field(default_factory=partial(jnp.zeros, (2, 1), dtype=jnp.bool_))
+    caller_pp: Array = field(default_factory=partial(jnp.zeros, (2, 1), dtype=jnp.int32))
+    caller_max_pp: Array = field(default_factory=partial(jnp.zeros, (2, 1), dtype=jnp.int32))
 
 
 class ActiveProperties(struct.PyTreeNode):
@@ -265,9 +282,17 @@ class VolatileStatus(struct.PyTreeNode):
     embargo_turns: Array = field(default_factory=partial(jnp.zeros, (2, 1), dtype=jnp.int32))
     entry_turn: Array = field(default_factory=partial(jnp.zeros, (2, 1), dtype=jnp.int32))
     confusion_turns: Array = field(default_factory=partial(jnp.zeros, (2, 1), dtype=jnp.int32))
+    # Charge persists until an Electric move is completed or aborted.
+    electric_charge: Array = field(default_factory=partial(jnp.zeros, (2, 1), dtype=jnp.bool_))
+    # Active opposing party slot that caused Attract, or -1 when absent.
+    infatuation_source_slot: Array = field(default_factory=partial(_negative_ones, (2, 1), dtype=jnp.int32))
     # Remaining Substitute HP; zero means no Substitute is present.
     substitute_hp: Array = field(default_factory=partial(jnp.zeros, (2, 1), dtype=jnp.int32))
     destiny_bond: Array = field(default_factory=partial(jnp.zeros, (2, 1), dtype=jnp.bool_))
+    # Glaive Rush lasts until the holder's next move attempt or departure.
+    glaive_rush: Array = field(default_factory=partial(jnp.zeros, (2, 1), dtype=jnp.bool_))
+    # A landed Sparkling Aria secondary schedules a cure at move completion.
+    sparkling_aria: Array = field(default_factory=partial(jnp.zeros, (2, 1), dtype=jnp.bool_))
     roost: Array = field(default_factory=partial(jnp.zeros, (2, 1), dtype=jnp.bool_))
     # Pre-faint HP for calculating an Explosion already committed this action.
     explosion_hp: Array = field(default_factory=partial(jnp.zeros, (2, 1), dtype=jnp.int32))
@@ -352,6 +377,7 @@ class InstructRequest(struct.PyTreeNode):
     player: Array = field(default_factory=partial(jnp.int32, -1))
     slot: Array = field(default_factory=partial(jnp.int32, -1))
     move_index: Array = field(default_factory=partial(jnp.int32, -1))
+    dancer: Array = field(default_factory=partial(jnp.bool_, False))
 
 
 class BattleState(struct.PyTreeNode):
@@ -409,6 +435,8 @@ class BattleState(struct.PyTreeNode):
     entry_recovery: Array = field(default_factory=partial(jnp.zeros, 2, dtype=jnp.int32))
     # Recycle memory is carried by the party slot, independent of its held item.
     ability_once_used: Array = field(default_factory=partial(jnp.zeros, (2, 6, 2), dtype=jnp.bool_))
+    # Battle Bond's activation persists for each original party member.
+    battle_bond_used: Array = field(default_factory=partial(jnp.zeros, (2, 6), dtype=jnp.bool_))
     consumed_items: Array = field(default_factory=partial(jnp.zeros, (2, 6), dtype=jnp.int32))
     # Belch and Last Resort prerequisites by party slot and move slot.
     ate_berry: Array = field(default_factory=partial(jnp.zeros, (2, 6), dtype=jnp.bool_))
@@ -417,6 +445,9 @@ class BattleState(struct.PyTreeNode):
     # Replacement continuation: 0 normal, 1 Baton Pass, 2 Shed Tail.
     switch_transfer: Array = field(default_factory=partial(jnp.zeros, 2, dtype=jnp.int32))
     roster: Array = field(default_factory=partial(jnp.ones, (2, 6), dtype=jnp.bool_))
+    # Sleep Clause is battle-wide; allied sleep provenance follows party slots (2, 6).
+    sleep_clause: Array = field(default_factory=partial(jnp.bool_, False))
+    sleep_from_self: Array = field(default_factory=partial(jnp.zeros, (2, 6), dtype=jnp.bool_))
     winner: Array = field(default_factory=partial(jnp.int32, -1))
     perish_turns: Array = field(default_factory=partial(_negative_ones, (2, 1), dtype=jnp.int32))
     volatile_status: VolatileStatus = field(default_factory=VolatileStatus)
@@ -424,6 +455,8 @@ class BattleState(struct.PyTreeNode):
     weather: Weather = Weather(WeatherEnum.NONE, 0)
     terrain: Terrain = Terrain(TerrainEnum.NONE, 0)
     turn_number: int = 0
+    # An EatItem after the order-28 berry checkpoint starts one tick closer to expiry.
+    berry_residual_passed: Array = field(default_factory=partial(jnp.bool_, False))
     trick_room_duration: int = 0
     gravity_duration: int = 0
     magic_room_duration: int = 0
@@ -669,7 +702,10 @@ class BattleState(struct.PyTreeNode):
         weather = effective_weather(self.weather.weather, ability, self.active_field('current_hp'))
         return modify_speed(speed, self.effective_item()[:, 0], ability[:, 0],
                             self.active_field('status')[:, 0], weather, self.terrain.terrain,
-                            self.volatile_status.ability_state.paradox_stat[:, 0], self.side_conditions.tailwind[:, 0])
+                            self.volatile_status.ability_state.paradox_stat[:, 0], self.side_conditions.tailwind[:, 0],
+                            self.volatile_status.ability_state.slow_start_turns[:, 0],
+                            self.volatile_status.ability_state.unburden[:, 0] &
+                            (self.active_field('item')[:, 0] == ItemEnum.NONE))
 
     @property
     def accuracy_boosts(self):

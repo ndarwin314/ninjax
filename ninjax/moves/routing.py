@@ -13,13 +13,13 @@ import jax.random as random
 
 from ninjax.ability_effects import underlying_ability
 from ninjax.ability_rules import counts_as_asleep, is_mold_breaker, mycelium_might_applies
-from ninjax.battle.switching import force_switch_target, forced_switch_move, reflected_switching_source
+from ninjax.battle.switching import force_switch_target, forced_switch_move
 from ninjax.enums.abilities import AbilityEnum
 from ninjax.enums.field import TerrainEnum
 from ninjax.enums.items import ItemEnum
 from ninjax.enums.moves import MoveFlags, MoveType, ProtectionKind, SemiInvulnerability
 from ninjax.enums.pokemon import FormEnum, StatEnum, Type, Status
-from ninjax.knowledge import remember_item
+from ninjax.knowledge import remember_ability, remember_item
 from ninjax.item_rules import fling_power, item_is_suppressed
 from ninjax.moves.model import Move
 from ninjax.moves.delayed import schedule_delayed_attack
@@ -99,10 +99,51 @@ def _apply_move_effects(key, state, attacker_index, move_index, *, move=None):
     """Prepare the selected slot or an action-local move supplied by execution."""
     if move is None:
         move = state.active_moves(attacker_index, move_index)
-    key, move = prepare_hit_move(key, state, attacker_index, move)
+    context = state.event_context
+    key, prepared = prepare_hit_move(key, state, attacker_index, move)
+    state, attacker_index, move = _resolve_magic_bounce(state, attacker_index, move, prepared)
     delayed = (move.identifier[0] == 248) | (move.identifier[0] == 353)
-    return jax.lax.cond(delayed, _schedule_delayed_move, _apply_immediate_move,
-                        key, state, attacker_index, move)
+    key, state = jax.lax.cond(delayed, _schedule_delayed_move, _apply_immediate_move,
+                             key, state, attacker_index, move)
+    return key, state.replace(event_context=context)
+
+
+def _fresh_reflected_move(state, player, move, prepared):
+    """Rebuild the status move from native metadata for the reflector."""
+    flags = (move.move_flags & ~int(MoveFlags.IGNORE_ABILITY)) | int(MoveFlags.REFLECTED)
+    return effective_move(state, player, move.replace(move_flags=flags))
+
+
+def _keep_prepared_move(state, player, move, prepared):
+    """Keep source-specific preparation when no reflection took place."""
+    return prepared
+
+
+def _resolve_magic_bounce(state, player, native, move):
+    """Reflect once before accuracy, then let the normal hit path use the new source."""
+    target = 1 - player
+    ability = ability_against_move(state, target, move)[0]
+    side_target = move.hazard_effect[0] != 0
+    priority = _routing_priority(state, player, move)
+    protected = _blocked_helper(state, move, player) | _priority_blocks(state, player, move, ability, priority)
+    reflect = (move.implemented[0] & ~move.target_self[0] &
+               ((move.move_flags[0] & MoveFlags.REFLECTABLE) != 0) &
+               ((move.move_flags[0] & MoveFlags.REFLECTED) == 0) &
+               (ability == AbilityEnum.MAGIC_BOUNCE) &
+               (state.active_field('current_hp', target)[0] > 0) &
+               (state.volatile_status.continuation.semi_invulnerability[target, 0] == 0) &
+               (side_target | ~protected))
+    source = jnp.where(reflect, target, player)
+    context = state.event_context
+    state = state.replace(event_context=context.replace(
+        source=jnp.where(reflect, target, context.source),
+        cause=jnp.where(reflect, Cause.MOVE, context.cause),
+        move_id=jnp.where(reflect, move.identifier[0], context.move_id)))
+    state = emit(remember_ability(state, target, AbilityEnum.MAGIC_BOUNCE, reflect), EventKind.ABILITY,
+                 target, detail=AbilityEnum.MAGIC_BOUNCE, enabled=reflect)
+    state = emit(state, EventKind.MOVE, target, detail=move.identifier[0], enabled=reflect)
+    move = jax.lax.cond(reflect, _fresh_reflected_move, _keep_prepared_move, state, source, native, move)
+    return state, source, move
 
 
 def _schedule_delayed_move(key, state, player, move):
@@ -180,6 +221,7 @@ def _property_move_failed(state, player, move):
         (ident == 892) & ~jnp.any(types == Type.ELECTRIC)) | (
         (ident == 682) & ~jnp.any(types == Type.FIRE)) | (
         (ident == 783) & (state.active_identity('species', player)[0] != 877)) | (
+        (ident == 621) & (state.active_identity('form', player)[0] != FormEnum.HOOPA_UNBOUND)) | (
         (ident == 138) & ~asleep) | ((ident == 173) & ~user_asleep) | (
         (ident == 798) & (state.terrain.terrain == TerrainEnum.NONE)) | retaliate | (
         (ident == 255) & (state.volatile_status.stockpile_count[player, 0] == 0)) | (
@@ -224,7 +266,8 @@ def semi_invulnerable_to_move(state, attacker, move):
         location == SemiInvulnerability.VANISHED)
     no_guard = (state.ability[attacker, 0] == AbilityEnum.NO_GUARD) | (state.ability[target, 0] == AbilityEnum.NO_GUARD)
     toxic_bypass = (ident == 92) & is_poison_type_user(state, attacker)
-    return avoided & ~no_guard & ~toxic_bypass & ~move.target_self[0] & ~lock_on_matches(state, attacker, target)
+    return (avoided & ~no_guard & ~toxic_bypass & ~move.target_self[0] & (move.hazard_effect[0] == 0) &
+            ~lock_on_matches(state, attacker, target))
 
 
 def _move_target_immune(state, target, move, types, ability, item, gravity):
@@ -304,13 +347,25 @@ def move_hits(key: chex.PRNGKey, state: BattleState, attacker_index: int, move_i
 
 def _resolve_and_hit(key, state, attacker_index, move):
     """Resolve a selected move for callers that already checked accuracy."""
-    key, move = prepare_hit_move(key, state, attacker_index, move)
+    context = state.event_context
+    key, prepared = prepare_hit_move(key, state, attacker_index, move)
+    state, attacker_index, move = _resolve_magic_bounce(state, attacker_index, move, prepared)
     absorption = absorption_from_fields(move, ability_against_move(state, 1-attacker_index, move))
     branch = jnp.select((_property_move_failed(state, attacker_index, move), semi_invulnerable_to_move(state, attacker_index, move)),
                         (0, 1), default=2)
-    key, state = jax.lax.switch(branch, (_reject_resolved_property_move, _record_move_miss,
-        partial(_move_hits, absorption=absorption)), key, state, attacker_index, move)
-    return key, release_fling_item(state, attacker_index, move.flung_item[0])
+    reflected = (move.move_flags[0] & MoveFlags.REFLECTED) != 0
+    key, state, ready = jax.lax.cond(reflected,
+        partial(_prepare_accuracy, attacker_index=attacker_index, move=move, absorption=absorption),
+        _ready_move, key, state)
+    key, state = jax.lax.switch(jnp.where(ready, branch, 3),
+        (_reject_resolved_property_move, _record_move_miss, partial(_move_hits, absorption=absorption),
+         _skip_resolved_move), key, state, attacker_index, move)
+    return key, release_fling_item(state, attacker_index, move.flung_item[0]).replace(event_context=context)
+
+
+def _skip_resolved_move(key, state, player, move):
+    """Preserve the miss or immunity already recorded for the fresh attempt."""
+    return key, state
 
 
 def _reject_resolved_property_move(key, state, player, move):
@@ -347,6 +402,13 @@ def prepare_hit_move(key, state, player, move):
     ignores_ghost = (ability == AbilityEnum.SCRAPPY) | (ability == AbilityEnum.MINDS_EYE)
     move = move.replace(move_flags=move.move_flags | jnp.where(
         ignores_ghost, int(MoveFlags.IGNORE_GHOST_IMMUNITY), 0))
+    # Fling adds item effects later in PrepareHit, after Sheer Force checks
+    # the move's original secondary metadata.
+    callback_secondary = jnp.isin(move.identifier[0], jnp.array([591, 830, 845]))
+    sheer_force = ((ability == AbilityEnum.SHEER_FORCE) &
+                   (jnp.any(move.secondaries.probabilities > 0) | callback_secondary))
+    move = move.replace(move_flags=move.move_flags | jnp.where(
+        sheer_force, int(MoveFlags.SHEER_FORCE_BOOST), 0))
     identifier = move.identifier[0]
     move = jax.lax.cond(identifier == 374, _prepare_fling, _keep_fling, state, player, move)
     # Rollout doubles each successful continuation and doubles again when
@@ -454,12 +516,10 @@ def _move_hits(key: chex.PRNGKey, state: BattleState, attacker_index: int, move:
     drag_hit = (damaging & (hit.recipient == HitRecipient.POKEMON) &
                 (state.active_field('current_hp', target)[0] > 0) &
                 (state.active_field('current_hp', attacker_index)[0] > 0))
-    drag_source = jnp.where(forced, reflected_switching_source(state, attacker_index, move), attacker_index)
-    drag_ability = jnp.where(drag_source == attacker_index, ability_against_move(state, target, move)[0],
-                             state.ability[attacker_index, 0])
-    key, state = force_switch_target(key, state, drag_source, wind=ident == 18,
-                                    enabled=forced | drag_hit, damaging=damaging, target_ability=drag_ability,
-                                    ignore_entry_ability=(drag_source == attacker_index) & move.ignore_ability[0])
+    key, state = force_switch_target(key, state, attacker_index, wind=ident == 18,
+                                    enabled=forced | drag_hit, damaging=damaging,
+                                    target_ability=ability_against_move(state, target, move)[0],
+                                    ignore_entry_ability=move.ignore_ability[0])
     bench = jnp.any(state.roster[attacker_index] & (state.team.current_hp[attacker_index, :, 0] > 0) &
                     (jnp.arange(6) != state.active_index[attacker_index, 0]))
     shed = ident == 880
@@ -471,7 +531,7 @@ def _move_hits(key: chex.PRNGKey, state: BattleState, attacker_index: int, move:
     failed = (shed & ~shed_ok) | ((ident == 100) & ~bench) | ((ident == 226) & ~bench)
     state = jax.lax.cond((branch == 1) & failed,
         partial(_record_pivot_failure, player=attacker_index), _identity, state)
-    requested = jnp.where(parting, state.switch_requested[attacker_index],
+    requested = jnp.where(parting, state.switch_requested[attacker_index] & bench,
                           move.switch_out[0] & (branch <= 1) & ~failed & bench)
     transfer = jnp.where(ident == 226, 1, jnp.where(shed, 2, 0))
     state = state.replace(switch_requested=state.switch_requested.at[attacker_index].set(requested),
@@ -535,6 +595,22 @@ def _blocked_helper(state, move: Move, attacker_index):
     """Share scalar protection eligibility between accuracy and hit routing."""
     return blocked_by_protection(state, move, attacker_index)
 
+
+def _routing_priority(state, player, move):
+    """Use the chosen action's priority except for fresh reflected attempts."""
+    queued = state.volatile_status.queued_move
+    reflected = (move.move_flags[0] & MoveFlags.REFLECTED) != 0
+    return jnp.where(queued.encore_overridden[player, 0] & ~reflected,
+                     queued.queued_priority[player, 0], move.priority[0])
+
+
+def _priority_blocks(state, player, move, target_ability, priority):
+    """Check grounded Psychic Terrain and target ability priority protection."""
+    grounded = state.is_grounded(1 - player, ability=target_ability)[0]
+    return (((state.terrain.terrain == TerrainEnum.PSYCHIC) & grounded) |
+            (target_ability == AbilityEnum.QUEENLY_MAJESTY)) & (priority > 0) & ~move.target_self[0]
+
+
 def _prepare_normal_hit(key, state, attacker_index, move, *, absorption=None):
     """Resolve normal hit routing before the common damage/status executor."""
     # decide branch to execute based on ability immunities
@@ -545,7 +621,7 @@ def _prepare_normal_hit(key, state, attacker_index, move, *, absorption=None):
     defender_hp = state.active_field('current_hp', defender_idx)[0]
     gravity = state.grounding_override(defender_idx)
     v = state.volatile_status
-    move = move.replace(priority=jnp.where(v.queued_move.encore_overridden[attacker_index], v.queued_move.queued_priority[attacker_index], move.priority))
+    move = move.replace(priority=jnp.reshape(_routing_priority(state, attacker_index, move), (1,)))
     if absorption is None:
         absorption = absorption_from_fields(move, ability)
     immune = _move_target_immune(state, defender_idx, move, defender_types, ability, state.effective_item(defender_idx), gravity)
@@ -561,9 +637,7 @@ def _prepare_normal_hit(key, state, attacker_index, move, *, absorption=None):
     branch_index = jnp.where(move.target_self & (move.move_type == MoveType.STATUS), 1, branch_index)
     # Psychic Terrain blocks opposing priority moves before absorption abilities
     # or other hit effects can activate, but only for grounded targets.
-    grounded = state.is_grounded(defender_idx, ability=ability)[0]
-    priority_blocked = (((state.terrain.terrain == TerrainEnum.PSYCHIC) & grounded) |
-        (ability[0] == AbilityEnum.QUEENLY_MAJESTY)) & (move.priority[0] > 0) & ~move.target_self[0]
+    priority_blocked = _priority_blocks(state, attacker_index, move, ability[0], move.priority[0])
     prankster_dark = ((state.ability[attacker_index, 0] == AbilityEnum.PRANKSTER) &
         (move.move_type[0] == MoveType.STATUS) & jnp.any(defender_types == Type.DARK) &
         ~move.target_self[0] & (move.hazard_effect[0] == 0))

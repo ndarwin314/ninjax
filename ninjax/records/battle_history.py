@@ -17,6 +17,9 @@ class DamageHistory(struct.PyTreeNode):
     total_fainted: jnp.ndarray = field(default_factory=partial(jnp.zeros, (2,), dtype=jnp.int32))
     hurt_this_turn: jnp.ndarray = field(default_factory=partial(jnp.zeros, (2, 6), dtype=jnp.bool_))
     stats_lowered_this_turn: jnp.ndarray = field(default_factory=partial(jnp.zeros, (2, 6), dtype=jnp.bool_))
+    stats_raised_this_turn: jnp.ndarray = field(default_factory=partial(jnp.zeros, (2, 6), dtype=jnp.bool_))
+    # Victim player/slot and attacking opponent's party slot.
+    damaged_by_this_turn: jnp.ndarray = field(default_factory=partial(jnp.zeros, (2, 6, 6), dtype=jnp.bool_))
     last_successful_move_this_turn: jnp.ndarray = field(default_factory=partial(jnp.int32, 0))
     counter_damage: jnp.ndarray = field(default_factory=partial(jnp.zeros, (2, 6), dtype=jnp.int32))
     counter_category: jnp.ndarray = field(default_factory=partial(jnp.full, (2, 6), -1, dtype=jnp.int32))
@@ -28,6 +31,8 @@ class DamageHistory(struct.PyTreeNode):
         return self.replace(
             hurt_this_turn=jnp.zeros_like(self.hurt_this_turn),
             stats_lowered_this_turn=jnp.zeros_like(self.stats_lowered_this_turn),
+            stats_raised_this_turn=jnp.zeros_like(self.stats_raised_this_turn),
+            damaged_by_this_turn=jnp.zeros_like(self.damaged_by_this_turn),
             last_successful_move_this_turn=jnp.zeros_like(self.last_successful_move_this_turn),
             counter_damage=jnp.zeros_like(self.counter_damage),
             counter_category=jnp.full_like(self.counter_category, -1),

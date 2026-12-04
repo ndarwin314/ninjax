@@ -172,7 +172,7 @@ def lock_on_matches(state, attacker, target):
 
 
 def accuracy_fields(state, attacker_index, move):
-    """Read the current values needed to check a move's accuracy."""
+    """Read accuracy inputs, including effects that skip the roll."""
     abilities = state.ability
     target = 1 - attacker_index
     poison_user = is_poison_type_user(state, attacker_index)
@@ -180,7 +180,8 @@ def accuracy_fields(state, attacker_index, move):
             state.weather.weather, abilities, state.active_field('current_hp'),
             state.boosts.acc_boosts[attacker_index, 0], state.boosts.acc_boosts[target, 1],
             state.volatile_status.confusion_turns[target], poison_user,
-            state.gravity_duration > 0, lock_on_matches(state, attacker_index, target))
+            state.gravity_duration > 0, lock_on_matches(state, attacker_index, target) |
+            state.volatile_status.glaive_rush[target, 0])
 
 
 def move_accuracy_from_fields(move, attacker_ability, defender_ability, item, field_weather,

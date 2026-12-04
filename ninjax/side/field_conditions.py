@@ -112,7 +112,7 @@ def _field_status_defog(s, *, player, move):
 
     target = 1-player
     ability = ability_against_move(s, target, move)[0]
-    s = stages(s, target, 7, -1, True, target_ability=ability)
+    s = stages(s, target, 7, -1, True, target_ability=ability, source=player)
     s = clear_target_screens(s.replace(hazards=Hazards()), target, True)
     return s.replace(terrain=Terrain(T.NONE, 0))
 

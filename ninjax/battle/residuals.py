@@ -14,7 +14,7 @@ from ninjax.enums.field import TerrainEnum, WeatherEnum
 from ninjax.enums.items import ItemEnum as I
 from ninjax.enums.moves import SemiInvulnerability
 from ninjax.enums.pokemon import StatEnum, Status, Type
-from ninjax.records.events import Cause
+from ninjax.records.events import Cause, EventKind, emit
 from ninjax.restrictions import tick
 from ninjax.side.faint_effects import resolve_faints
 from ninjax.side.hp_effects import take_damage_percent, take_damage_value
@@ -324,6 +324,15 @@ def _residual_abilities_apply(index, carry, *, status_cures, weather, speed_boos
         roll, _skip_status_cure_roll, key)
     cure = jnp.asarray(status_cures) & living & (mon.status[0] != Status.NONE) & (shed | ((ability == AbilityEnum.HYDRATION) & (weather == WeatherEnum.RAIN)))
     s = jax.lax.cond(cure, partial(_cure_residual_status, player=player), _identity, s)
+    ability_state = s.volatile_status.ability_state
+    turns = ability_state.slow_start_turns[player, 0]
+    tick_slow = (jnp.asarray(speed_boost) & living & (ability == AbilityEnum.SLOW_START) & (turns > 0) &
+                 (s.volatile_status.entry_turn[player, 0] < s.turn_number))
+    remaining = jnp.where(tick_slow, turns - 1, turns)
+    s = s.replace(volatile_status=s.volatile_status.replace(ability_state=ability_state.replace(
+        slow_start_turns=ability_state.slow_start_turns.at[player, 0].set(remaining))))
+    s = emit(s, EventKind.ABILITY, player, detail=AbilityEnum.SLOW_START, before=1, after=0,
+             enabled=tick_slow & (remaining == 0))
     speed = jnp.asarray(speed_boost) & living & (ability == AbilityEnum.SPEED_BOOST) & (s.volatile_status.entry_turn[player, 0] < s.turn_number)
     return key, jax.lax.cond(speed, partial(_raise_residual_speed, player=player), _identity, s)
 

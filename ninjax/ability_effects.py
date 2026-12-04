@@ -27,7 +27,7 @@ def _identity(s):
     return s
 
 
-def _cure_active_conditions(state, *, player, ability, major, confusion, taunt):
+def _cure_active_conditions(state, *, player, ability, major, confusion, taunt, infatuation):
     """Reveal the curing ability and clear only the conditions it cures."""
     previous = state.event_context
     state = state.replace(event_context=previous.replace(
@@ -40,9 +40,12 @@ def _cure_active_conditions(state, *, player, ability, major, confusion, taunt):
     confusion_turns = v.confusion_turns.at[player, 0].set(jnp.where(confusion, 0, v.confusion_turns[player, 0]))
     taunt_turns = v.restrictions.taunt_turns.at[player, 0].set(jnp.where(taunt, 0, v.restrictions.taunt_turns[player, 0]))
     state = state.replace(volatile_status=v.replace(confusion_turns=confusion_turns,
-        restrictions=v.restrictions.replace(taunt_turns=taunt_turns)))
+        restrictions=v.restrictions.replace(taunt_turns=taunt_turns),
+        infatuation_source_slot=v.infatuation_source_slot.at[player, 0].set(
+            jnp.where(infatuation, -1, v.infatuation_source_slot[player, 0]))))
     state = emit(state, EventKind.CONDITION, player, detail=12, before=1, after=0, enabled=confusion)
     state = emit(state, EventKind.CONDITION, player, detail=269, before=1, after=0, enabled=taunt)
+    state = emit(state, EventKind.CONDITION, player, detail=213, before=1, after=0, enabled=infatuation)
     return state.replace(event_context=previous)
 
 
@@ -60,10 +63,11 @@ def _update_ability_cures(player, state):
     v = state.volatile_status
     confusion = (ability == AbilityEnum.OWN_TEMPO) & (v.confusion_turns[player, 0] > 0)
     taunt = (ability == AbilityEnum.OBLIVIOUS) & (v.restrictions.taunt_turns[player, 0] > 0)
-    ready = ((major | confusion | taunt) & (state.active_field('current_hp', player)[0] > 0) &
+    infatuation = (ability == AbilityEnum.OBLIVIOUS) & (v.infatuation_source_slot[player, 0] >= 0)
+    ready = ((major | confusion | taunt | infatuation) & (state.active_field('current_hp', player)[0] > 0) &
              (state.winner < 0))
     return jax.lax.cond(ready, partial(_cure_active_conditions, player=player, ability=ability,
-        major=major, confusion=confusion, taunt=taunt), _identity, state)
+        major=major, confusion=confusion, taunt=taunt, infatuation=infatuation), _identity, state)
 
 
 @jax.jit
@@ -121,6 +125,25 @@ def prepare_type_change(state, player, move):
 def start_ability(state, side_idx, entering=False):
     """Start represented switch-in and newly acquired ability effects."""
     ability = state.ability[side_idx, 0]
+    ability_state = state.volatile_status.ability_state
+    fallen = jnp.where(ability == AbilityEnum.SUPREME_OVERLORD,
+                       jnp.minimum(state.damage_history.total_fainted[side_idx], 5),
+                       ability_state.supreme_overlord_fallen[side_idx, 0])
+    slow = jnp.where(ability == AbilityEnum.SLOW_START, 5, ability_state.slow_start_turns[side_idx, 0])
+    v = state.volatile_status
+    active = v.entry_turn[side_idx, 0] < state.turn_number
+    already_acted = v.move_history.move_result[side_idx, 0] != 0
+    pending = v.queued_move.pending_move[side_idx, 0]
+    loaf = jnp.where(ability == AbilityEnum.TRUANT,
+                     ~jnp.asarray(entering) & active & (already_acted | ~pending),
+                     ability_state.truant_loaf[side_idx, 0])
+    state = state.replace(volatile_status=state.volatile_status.replace(
+        ability_state=ability_state.replace(
+            supreme_overlord_fallen=ability_state.supreme_overlord_fallen.at[side_idx, 0].set(fallen),
+            gluttony_gas_ended=ability_state.gluttony_gas_ended.at[side_idx, 0].set(jnp.where(
+                ability == AbilityEnum.GLUTTONY, False, ability_state.gluttony_gas_ended[side_idx, 0])),
+            slow_start_turns=ability_state.slow_start_turns.at[side_idx, 0].set(slow),
+            truant_loaf=ability_state.truant_loaf.at[side_idx, 0].set(loaf))))
     defender_ability = state.ability[1-side_idx]
     # activate weather abilities if target is alive
     # we abuse the choice to WeatherEnum.NONE=0 to simplify the logic
@@ -150,7 +173,8 @@ def start_ability(state, side_idx, entering=False):
     )
     intimidate_activated = jnp.logical_and(is_intimidate, 1-is_intimidate_immune)
     old_attack = state.boosts.normal_boosts[1-side_idx, StatEnum.ATTACK]
-    state = conditional_reduce_boosts(state, 1-side_idx, intimidate_activated, StatEnum.ATTACK, 1, True)
+    state = conditional_reduce_boosts(state, 1-side_idx, intimidate_activated, StatEnum.ATTACK, 1, True,
+                                      source=side_idx)
     rattled = ((ability == AbilityEnum.INTIMIDATE) & (defender_ability[0] == AbilityEnum.RATTLED) &
                (state.active.current_hp[1-side_idx, 0] > 0) &
                (state.boosts.normal_boosts[1-side_idx, StatEnum.ATTACK] != old_attack))
@@ -171,7 +195,10 @@ def start_ability(state, side_idx, entering=False):
     state = conditional_add_boosts(state, side_idx, entering & (aspect != 0), aspect, 1)
     old_source = state.event_context.source
     state = state.replace(event_context=state.event_context.replace(source=jnp.asarray(side_idx, jnp.int32)))
-    reveal_start = is_mold_breaker(ability) | (ability == AbilityEnum.COMATOSE)
+    as_one = (ability == AbilityEnum.AS_ONE_CHILLING) | (ability == AbilityEnum.AS_ONE_GRIM)
+    reveal_start = (is_mold_breaker(ability) | (ability == AbilityEnum.COMATOSE) |
+                    (ability == AbilityEnum.PRESSURE) | (ability == AbilityEnum.SLOW_START) | as_one |
+                    ((ability == AbilityEnum.SUPREME_OVERLORD) & (fallen > 0)))
     slot = state.active_index[side_idx, 0]
     known = state.known_abilities
     state = state.replace(known_abilities=known.at[side_idx, slot].set(
@@ -179,6 +206,7 @@ def start_ability(state, side_idx, entering=False):
     state = emit(state, EventKind.ABILITY, side_idx, detail=ability,
                  enabled=reveal_start | (state.weather.weather != previous_weather) |
                          (state.terrain.terrain != previous_terrain))
+    state = emit(state, EventKind.ABILITY, side_idx, detail=AbilityEnum.UNNERVE, enabled=as_one)
     state = state.replace(event_context=state.event_context.replace(source=old_source))
     state = _royal_ability_start(state, side_idx, ability)
     return frisk(state, side_idx)
@@ -206,6 +234,13 @@ def _clear_ability_activation(state, player):
         paradox_stat=a.paradox_stat.at[player, 0].set(-1),
         paradox_booster=a.paradox_booster.at[player, 0].set(False),
         flash_fire=a.flash_fire.at[player, 0].set(False),
+        supreme_overlord_fallen=a.supreme_overlord_fallen.at[player, 0].set(0),
+        gluttony_gas_ended=a.gluttony_gas_ended.at[player, 0].set(False),
+        slow_start_turns=a.slow_start_turns.at[player, 0].set(0),
+        truant_loaf=a.truant_loaf.at[player, 0].set(False),
+        unburden=a.unburden.at[player, 0].set(False),
+        cud_chew_item=a.cud_chew_item.at[player, 0].set(ItemEnum.NONE),
+        cud_chew_turns=a.cud_chew_turns.at[player, 0].set(0),
         libero_used=a.libero_used.at[player, 0].set(False))))
 
 
@@ -337,11 +372,19 @@ def _trace(state, *, player, identity):
 
 
 @jax.jit
-def resume_ability(state, player, original):
+def resume_ability(state, player, original, gas_ended=False):
     """Restart a surviving unchanged holder's ability after suppression ends."""
+    previous_delay = state.volatile_status.ability_state.gluttony_gas_ended[player, 0]
     ready = (original == AbilityEnum.NONE) & (state.ability[player, 0] != AbilityEnum.NONE) & (
         state.active_field('current_hp', player)[0] > 0)
-    return jax.lax.cond(ready, partial(_start_new_ability, player=player), _identity, state)
+    state = jax.lax.cond(ready, partial(_start_new_ability, player=player), _identity, state)
+    v = state.volatile_status
+    a = v.ability_state
+    delayed = ready & (jnp.asarray(gas_ended) | previous_delay) & (
+        state.ability[player, 0] == AbilityEnum.GLUTTONY)
+    return state.replace(volatile_status=v.replace(ability_state=a.replace(
+        gluttony_gas_ended=a.gluttony_gas_ended.at[player, 0].set(
+            a.gluttony_gas_ended[player, 0] | delayed))))
 
 
 @jax.jit

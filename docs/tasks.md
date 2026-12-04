@@ -8,14 +8,15 @@
    damage rounding, protection, ability suppression, item reactions, switch and
    faint timing, and information visibility against the pinned reference.
    [Implementation and validation history](mechanics/curated-mechanics-progress.md)
-2. **Expand and verify singles move coverage.** Check delayed attack and
-   called-move interactions against the pinned reference. Use the coverage
-   inventory to select remaining Gen 9 move effects.
+2. **Verify singles move interactions.** All 348 candidate moves in the pinned
+   Random Battle inventory have represented singles effects. Check delayed
+   attacks, called moves and the latest move implementations against the pinned
+   reference, including battles with Sleep Clause enabled.
    [Move coverage and design](mechanics/remaining-move-design.md)
-3. **Complete ability and item interactions.** Validate existing hooks and
-   close the 33 ability and five held-item projection gaps in the pinned
-   singles format. Prioritize attack-scoped ability bypass, item suppression,
-   and the shared ordering and item-history hooks.
+3. **Validate ability and item interactions.** All 203 ability names and all
+   59 named starting items in the pinned singles inventory are projected.
+   Continue interaction checks for bypass, suppression, reflected effects,
+   and item-history ordering.
    [Ability design](mechanics/remaining-ability-design.md) ·
    [Held-item design](mechanics/remaining-item-design.md)
 4. **Verify Terastallization interactions.** Exercise ordinary and Stellar

@@ -27,7 +27,7 @@ from ninjax.observations import Observation, observation_spec, observe
 from ninjax.pokemon import Pokemon
 from ninjax.records.events import EventBuffer
 from ninjax.restrictions import active_restriction_mask
-from ninjax.side.item_effects import refresh_paradox
+from ninjax.side.item_effects import custap_priorities, refresh_paradox
 from ninjax.side.illusion import start_illusion, switch_party_order
 from ninjax.side.queries import is_choice_item
 from ninjax.side.state import BattleState
@@ -193,10 +193,11 @@ class Battle(Environment):
                          jnp.arange(15)[None, :] == 14)
 
     def reset(self, key: jax.Array) -> tuple[EpisodeState, TimeStep[Observation]]:
-        """Initialize caller-provided teams before the first turn's entry abilities."""
+        """Initialize caller-provided teams and battle rules before entry abilities."""
         if self.teams is None:
             raise ValueError("Battle requires caller-provided teams for reset")
-        state = EpisodeState(key=key, battle=BattleState(team=self.teams), turn=jnp.int32(0),
+        battle = BattleState(team=self.teams, sleep_clause=jnp.asarray(self.params.sleep_clause, dtype=bool))
+        state = EpisodeState(key=key, battle=battle, turn=jnp.int32(0),
                              phase=jnp.int32(Phase.TURN), acting_player_mask=jnp.ones(2, bool),
                              pending_actions=BattleAction.from_legacy(jnp.full((2,), 14, jnp.int32)),
                              queued_actor_slot=jnp.zeros((2,), jnp.int32),
@@ -291,22 +292,23 @@ class Battle(Environment):
         is_move, index, is_tera, is_no_op = decode_action(actions)
         active = state.combat_active
         moves = active.moves[(0, 1), index]
+        fractional = jnp.where(is_move & mycelium_might_applies(active.ability[:, 0], moves.move_type[:, 0]), -1, 0)
+        state, fractional = custap_priorities(state, moves.move_type[:, 0], fractional, is_move)
         is_gale_wings = triple_and(
-            moves.type==Type.FLYING,
-            active.ability==AbilityEnum.GALE_WINGS,
+            moves.type[:, 0]==Type.FLYING,
+            active.ability[:, 0]==AbilityEnum.GALE_WINGS,
             active.hp_percent==1
         )
         is_prankster = jnp.logical_and(
-            moves.move_type==MoveType.STATUS,
-            active.ability==AbilityEnum.PRANKSTER
+            moves.move_type[:, 0]==MoveType.STATUS,
+            active.ability[:, 0]==AbilityEnum.PRANKSTER
         )
         is_triage = jnp.logical_and(
-            moves.healing,
-            active.ability==AbilityEnum.TRIAGE
+            moves.healing[:, 0],
+            active.ability[:, 0]==AbilityEnum.TRIAGE
         )
-        priorities = moves.priority + is_triage + is_prankster + is_gale_wings
+        priorities = moves.priority[:, 0] + is_triage + is_prankster + is_gale_wings
         priorities = priorities * is_move + (1-is_move) * 7
-        fractional = jnp.where(is_move & mycelium_might_applies(active.ability[:, 0], moves.move_type[:, 0]), -1, 0)
         first, second = action_order(key, state, priorities, fractional_priority=fractional)
         volatile = state.volatile_status
         last_action = volatile.queued_move.last_action.at[first, 0].set(is_no_op[second]).at[second, 0].set(True)

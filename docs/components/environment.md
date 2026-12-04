@@ -5,6 +5,17 @@ Construct it with caller-provided teams and optional `BattleParams`. Call
 `reset(key)` for the first decision, then `step(state, action)` for each
 subsequent decision. Both return an episode state and a Jumanji time step.
 
+## Sleep rules
+
+Set `BattleParams(sleep_clause=True)` to use the pinned Showdown Sleep Clause.
+The check includes living sleepers on the bench and follows the source of
+their current sleep. Rest and other allied sleep are exempt. Sleep with an
+unspecified source counts toward the clause. Yawn checks the rule when sleep
+would take effect. A move that would exceed the limit may still be selected.
+The default `sleep_clause=False` applies the ordinary sleep rules.
+
+The sandbox runner accepts `--sleep-clause` for either team source.
+
 ## Team selection and actions
 
 Enable selection with `BattleParams(team_preview=True)`. Reset then returns

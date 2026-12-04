@@ -5,7 +5,8 @@ import jax
 import jax.numpy as jnp
 
 from ninjax.enums.abilities import AbilityEnum
-from ninjax.enums.pokemon import StatEnum
+from ninjax.enums.pokemon import FormEnum, StatEnum
+from ninjax.knowledge import remember_ability
 from ninjax.records.events import Cause, EventKind, emit
 from ninjax.side.state import ActiveResiduals
 from ninjax.side.trapping import clear_binding, clear_source_linked
@@ -24,12 +25,17 @@ def _end_fainted_effects(state, *, target):
             ability_suppressed=v.ability_state.ability_suppressed.at[target, 0].set(False),
             paradox_stat=v.ability_state.paradox_stat.at[target, 0].set(-1),
             paradox_booster=v.ability_state.paradox_booster.at[target, 0].set(False),
-            flash_fire=v.ability_state.flash_fire.at[target, 0].set(False)),
+            flash_fire=v.ability_state.flash_fire.at[target, 0].set(False),
+            supreme_overlord_fallen=v.ability_state.supreme_overlord_fallen.at[target, 0].set(0),
+            slow_start_turns=v.ability_state.slow_start_turns.at[target, 0].set(0),
+            truant_loaf=v.ability_state.truant_loaf.at[target, 0].set(False)),
         continuation=v.continuation.replace(
             charging_move_id=v.continuation.charging_move_id.at[target, 0].set(0),
             semi_invulnerability=v.continuation.semi_invulnerability.at[target, 0].set(0),
             recharging=v.continuation.recharging.at[target, 0].set(False)),
-        substitute_hp=v.substitute_hp.at[target, 0].set(0))
+        substitute_hp=v.substitute_hp.at[target, 0].set(0),
+        electric_charge=v.electric_charge.at[target, 0].set(False),
+        infatuation_source_slot=v.infatuation_source_slot.at[target, 0].set(-1))
     return state.replace(volatile_status=v,
         switch_requested=state.switch_requested.at[target].set(False))
 
@@ -39,13 +45,61 @@ def _reset_residual_row(values, defaults, *, target):
     return values.at[target].set(defaults[target])
 
 
-def _apply_ko_ability(state, *, source):
+def _apply_ko_ability(state, *, source, count):
     """Award the living move source its after-faint boost."""
+    previous = state.event_context
+    state = state.replace(event_context=previous.replace(
+        source=jnp.asarray(source, jnp.int32), cause=jnp.int32(Cause.OTHER), move_id=jnp.int32(0)))
     ability = state.ability[source, 0]
     beast = ability == AbilityEnum.BEAST_BOOST
+    special = (ability == AbilityEnum.GRIM_NEIGH) | (ability == AbilityEnum.AS_ONE_GRIM)
+    attack = ((ability == AbilityEnum.MOXIE) | (ability == AbilityEnum.CHILLING_NEIGH) |
+              (ability == AbilityEnum.AS_ONE_CHILLING))
     best_stat = 1 + jnp.argmax(state.active_stats(source)[1:])
-    stat = jnp.where(beast, best_stat, StatEnum.ATTACK)
-    return conditional_add_boosts(state, source, beast | (ability == AbilityEnum.MOXIE), stat, 1)
+    stat = jnp.where(beast, best_stat, jnp.where(special, StatEnum.SPECIAL_ATTACK, StatEnum.ATTACK))
+    trigger = (beast | special | attack) & (state.boosts.normal_boosts[source, stat] < 6)
+    display = jnp.where(ability == AbilityEnum.AS_ONE_CHILLING, AbilityEnum.CHILLING_NEIGH,
+                        jnp.where(ability == AbilityEnum.AS_ONE_GRIM, AbilityEnum.GRIM_NEIGH, ability))
+    state = _announce_boost(state, source, ability, display, trigger)
+    state = conditional_add_boosts(state, source, beast | special | attack, stat, count)
+    slot = state.active_index[source, 0]
+    bond = ((ability == AbilityEnum.BATTLE_BOND) & ~state.battle_bond_used[source, slot] &
+            (state.active_identity('species', source)[0] == 658) &
+            (state.active_identity('form', source)[0] == FormEnum.GRENINJA_BOND) &
+            ~state.volatile_status.transformed[source, 0])
+    state = state.replace(battle_bond_used=state.battle_bond_used.at[source, slot].set(
+        state.battle_bond_used[source, slot] | bond))
+    boosted_stats = jnp.array([StatEnum.ATTACK, StatEnum.SPECIAL_ATTACK, StatEnum.SPEED])
+    show_boost = bond & jnp.any(state.boosts.normal_boosts[source, boosted_stats] < 6)
+    state = _announce_boost(state, source, AbilityEnum.BATTLE_BOND, AbilityEnum.BATTLE_BOND, show_boost)
+    state = conditional_add_boosts(state, source, bond,
+                                   boosted_stats, 1)
+    state = remember_ability(state, source, AbilityEnum.BATTLE_BOND, bond)
+    state = emit(state, EventKind.ABILITY, source, detail=AbilityEnum.BATTLE_BOND, enabled=bond)
+    return state.replace(event_context=previous)
+
+
+def _soul_heart(state, *, target):
+    """Run a living opposing Soul-Heart holder's reaction to this faint."""
+    player = 1 - target
+    previous = state.event_context
+    state = state.replace(event_context=previous.replace(
+        source=jnp.asarray(player, jnp.int32), cause=jnp.int32(Cause.OTHER), move_id=jnp.int32(0)))
+    activate = ((state.ability[player, 0] == AbilityEnum.SOUL_HEART) &
+                (state.active_field('current_hp', player)[0] > 0))
+    show = activate & (state.boosts.normal_boosts[player, StatEnum.SPECIAL_ATTACK] < 6)
+    state = _announce_boost(state, player, AbilityEnum.SOUL_HEART, AbilityEnum.SOUL_HEART, show)
+    state = conditional_add_boosts(state, player, activate, StatEnum.SPECIAL_ATTACK, 1)
+    return state.replace(event_context=previous)
+
+
+def _announce_boost(state, player, identity, display, enabled):
+    """Reveal the active ability before the first actual boosted stage."""
+    previous = state.event_context
+    state = state.replace(event_context=previous.replace(source=jnp.asarray(player, jnp.int32)))
+    state = remember_ability(state, player, identity, enabled)
+    state = emit(state, EventKind.ABILITY, player, detail=display, enabled=enabled)
+    return state.replace(event_context=previous)
 
 
 def _identity(s):
@@ -65,11 +119,18 @@ def _resolve_faints_retaliate(s, *, target, safe_source):
     return s.replace(event_context=context)
 
 
-def _resolve_next_faint(_, s):
-    """Consume the oldest record and allow its reactions to queue a new faint."""
+def _resolve_next_faint(_, carry):
+    """Consume the oldest record and retain the last event for AfterFaint."""
+    s, last_target, last_source, last_slot, last_cause = carry
     faints = s.pending_faints
     target = jnp.argmin(jnp.where(faints.pending, faints.order, jnp.iinfo(jnp.int32).max))
-    return jax.lax.cond(jnp.any(faints.pending), _resolve_faint, _keep_faint_state, s, target)
+    pending = jnp.any(faints.pending)
+    last_target = jnp.where(pending, target, last_target)
+    last_source = jnp.where(pending, faints.source[target], last_source)
+    last_slot = jnp.where(pending, faints.source_slot[target], last_slot)
+    last_cause = jnp.where(pending, faints.cause[target], last_cause)
+    s = jax.lax.cond(pending, _resolve_faint, _keep_faint_state, s, target)
+    return s, last_target, last_source, last_slot, last_cause
 
 
 def _keep_faint_state(state, target):
@@ -92,13 +153,12 @@ def _resolve_faint(s, target):
         pending=faints.pending.at[target].set(False),
         order=faints.order.at[target].set(0),
         destiny_bond=faints.destiny_bond.at[target].set(False)))
+    s = jax.lax.cond(matches_target, partial(_soul_heart, target=target), _identity, s)
     s = jax.lax.cond(matches_target, partial(_end_fainted_effects, target=target), _identity, s)
     retaliate = partial(_resolve_faints_retaliate, target=target, safe_source=safe_source)
     s = jax.lax.cond(bond, retaliate, _identity, s)
     # Terminal battles end before the AfterFaint ability event.
     remaining = jnp.any((s.team.current_hp[..., 0] > 0) & s.roster, axis=1)
-    boost = opposing_move & (s.active_field('current_hp', safe_source)[0] > 0) & jnp.all(remaining)
-    s = jax.lax.cond(boost, partial(_apply_ko_ability, source=safe_source), _identity, s)
     return resolve_terminal_outcome(s, remaining, target)
 
 
@@ -145,7 +205,18 @@ def commit_hp_change(state, player, old_hp, new_hp, max_hp, source, cause, attac
     # Ordinary HP changes cannot revive a fainted Pokémon.
     new_hp = jnp.where(old_hp > 0, new_hp, old_hp)
     fainted = (old_hp[0] > 0) & (new_hp[0] == 0)
+    other = 1 - player
+    gas_ending = (fainted & (state.ability[player, 0] == AbilityEnum.NEUTRALIZING_GAS) &
+                  ~state.volatile_status.transformed[player, 0] &
+                  (state.ability_identity[other, 0] == AbilityEnum.GLUTTONY) &
+                  (state.ability[other, 0] == AbilityEnum.NONE))
     state = update_active_fields(state, player, current_hp=new_hp, is_alive=new_hp > 0)
+    v = state.volatile_status
+    delayed = gas_ending & (state.ability[other, 0] == AbilityEnum.GLUTTONY) & (
+        state.active_field('current_hp', other)[0] > 0)
+    state = state.replace(volatile_status=v.replace(ability_state=v.ability_state.replace(
+        gluttony_gas_ended=v.ability_state.gluttony_gas_ended.at[other, 0].set(
+            v.ability_state.gluttony_gas_ended[other, 0] | delayed))))
     history = state.damage_history
     slot = state.active_index[player, 0]
     history = history.replace(hurt_this_turn=history.hurt_this_turn.at[player, slot].set(
@@ -195,5 +266,14 @@ def resolve_faints(state):
     faints a surviving opposing attacker; it is neither damage nor another
     opposing move and therefore cannot recurse or invoke damage protections.
     """
-    # Each active can faint once at this checkpoint, including Bond retaliation.
-    return jax.lax.fori_loop(0, 2, _resolve_next_faint, state)
+    # AfterFaint uses the original queue length and the last drained record,
+    # including a new faint queued by Destiny Bond.
+    count = jnp.count_nonzero(state.pending_faints.pending)
+    initial = (state, jnp.int32(-1), jnp.int32(-1), jnp.int32(-1), jnp.int32(Cause.OTHER))
+    state, target, source, slot, cause = jax.lax.fori_loop(0, 2, _resolve_next_faint, initial)
+    actor = jnp.clip(source, 0, 1)
+    remaining = jnp.any((state.team.current_hp[..., 0] > 0) & state.roster, axis=1)
+    boost = ((count > 0) & (cause == Cause.MOVE) & (source >= 0) & (source < 2) &
+             (source != target) & (state.active_index[actor, 0] == slot) &
+             (state.active_field('current_hp', actor)[0] > 0) & jnp.all(remaining))
+    return jax.lax.cond(boost, partial(_apply_ko_ability, source=actor, count=count), _identity, state)

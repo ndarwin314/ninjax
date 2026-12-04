@@ -7,6 +7,12 @@ import pytest
 
 from ninjax.battle.environment import Battle
 from ninjax.battle.types import BattleParams
+from ninjax.enums.abilities import AbilityEnum as A
+from ninjax.enums.field import Weather, WeatherEnum
+from ninjax.enums.items import ItemEnum as I
+from ninjax.side.item_effects import consume, run_berry_abilities
+from ninjax.side.updates import update_active_fields
+from ninjax.tree import stack
 from unit_tests.test_battle import neutral_type
 
 
@@ -51,3 +57,29 @@ def test_side_state_rollout_traces_under_jit_vmap_scan(neutral_type):
     final_hp, observations = jax.eval_shape(rollout, jax.random.split(key, 2))
     assert final_hp.shape == (2, 2, 6, 1)
     assert observations.team['species'].shape == (2, 2, 2, 2, 6)
+
+
+def _berry_residual_turn(carry, unused):
+    """Carry berry history and the battle key through one residual checkpoint."""
+    key, state = carry
+    key, state = run_berry_abilities(key, state, jnp.arange(2))
+    return (key, state.replace(berry_residual_passed=jnp.bool_(False))), None
+
+
+def _two_berry_residuals(key, state):
+    """Run the two phases needed to replay a Cud Chew berry."""
+    (_, state), _ = jax.lax.scan(_berry_residual_turn, (key, state), None, length=2)
+    return state.active_field('item')[0, 0], state.current_hp[0, 0]
+
+
+@pytest.mark.jit
+def test_berry_abilities_execute_under_vmap_and_scan(neutral_type):
+    """Harvest and Cud Chew keep separate item history in a compiled batch."""
+    key, state = neutral_type
+    state = update_active_fields(state, 0, item=jnp.array([I.SITRUS_BERRY]), current_hp=jnp.array([100]))
+    state = state.replace(weather=Weather(WeatherEnum.SUN, 4))
+    harvest = consume(update_active_fields(state, 0, ability=jnp.array([A.HARVEST])), 0)
+    cud_chew = consume(update_active_fields(state, 0, ability=jnp.array([A.CUD_CHEW])), 0)
+    items, hp = jax.jit(jax.vmap(_two_berry_residuals))(jax.random.split(key, 2), stack([harvest, cud_chew]))
+    assert list(items) == [I.SITRUS_BERRY, I.NONE]
+    assert list(hp) == [100, 100 + state.active_stats(0)[0] // 4]

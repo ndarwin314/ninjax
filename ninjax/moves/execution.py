@@ -26,8 +26,9 @@ from ninjax.records.events import Cause, EventKind, emit
 from ninjax.records.hits import HitOutcome, HitResults, record_hit
 from ninjax.restrictions import gravity_blocks_move, move_blocked_at_execution
 from ninjax.side.faint_effects import clear_destiny_bond, direct_faint
+from ninjax.side.electric_charge import consume_electric_charge
 from ninjax.side.form_effects import catch_gulp_missile
-from ninjax.side.item_effects import consume, held_item_active
+from ninjax.side.item_effects import consume, held_item_active, leppa_berry
 from ninjax.side.property_effects import _pack_bank, _unpack_bank
 from ninjax.side.queries import ability_against_move, effective_weather, is_choice_item
 from ninjax.side.state import BattleState
@@ -61,10 +62,15 @@ def _unchanged_selected_move(k, s, p, i):
     return (k, s)
 
 
-def move_interrupted(key: chex.PRNGKey, state: BattleState, attacker_index: int, move_index: int) -> Tuple[chex.PRNGKey, BattleState]:
+def move_interrupted(key: chex.PRNGKey, state: BattleState, attacker_index: int, move_index: int,
+                     *, move=None, struggle=False) -> Tuple[chex.PRNGKey, BattleState]:
     """End action-scoped volatiles and report a before-move interruption."""
 
     state = clear_destiny_bond(state, attacker_index)
+    if move is None:
+        move = state.active_moves(attacker_index, move_index)
+    move = effective_move(state, attacker_index, move)
+    state = consume_electric_charge(state, attacker_index, move, enabled=~jnp.asarray(struggle))
     # TODO: eventually we will need to figure out we handle observations and include it here
     return key, emit(state, EventKind.INTERRUPTED, attacker_index)
 
@@ -78,7 +84,26 @@ def _release_charged_move(k, s, p, i):
 
 def _prepare_selected_or_released_move(k, s, p, i, *, continued):
     """Choose ordinary PP bookkeeping or charged-move release bookkeeping."""
-    return jax.lax.cond(continued, _release_charged_move, _prepare_move_use, k, s, p, i)
+    return jax.lax.cond(continued, _release_charged_move, _prepare_selected_or_dancer_use, k, s, p, i)
+
+
+def _prepare_selected_or_dancer_use(key, state, player, index):
+    """Select the ordinary paid action or Dancer's external execution."""
+    return jax.lax.cond(state.volatile_status.queued_move.dancer_execution[player, 0],
+                        _prepare_dancer_use, _prepare_move_use, key, state, player, index)
+
+
+def _prepare_dancer_use(key, state, player, index):
+    """Prepare an external dance without changing a move slot's PP or history."""
+    move = state.active_moves(player, index)
+    state = clear_destiny_bond(state, player)
+    state = state.replace(hit_results=HitResults.empty(), event_context=state.event_context.replace(
+        source=jnp.asarray(player, jnp.int32), move_id=move.identifier[0], cause=jnp.int32(Cause.MOVE)))
+    v = state.volatile_status
+    state = state.replace(volatile_status=v.replace(called_move=v.called_move.replace(
+        sleep_talk_succeeded=v.called_move.sleep_talk_succeeded.at[player, 0].set(False))))
+    state = _prepare_move_type_change(state, attacker_index=player, move=move)
+    return key, emit(state, EventKind.MOVE, player, detail=move.identifier[0])
 
 
 def move_used(key, state: BattleState, attacker_index, move_index, continued=False, struggle=False):
@@ -179,13 +204,12 @@ def _prepare_move_use(key, state: BattleState, attacker_index, move_index):
         partial(_prepare_move_type_change, attacker_index=attacker_index, move=move),
         state,
     )
-    # decrement pp
-    # theoretically the legal action mask should prevent us from using the move if its at 0 so we dont need to clip
     # PP is the only modified move leaf; avoid writing the other metadata back.
     slot = state.active_index[attacker_index, 0]
     moves = state.team.moves
+    pp = moves.current_pp[attacker_index, slot, move_index]
     state = state.replace(team=state.team.replace(moves=moves.replace(
-        current_pp=moves.current_pp.at[attacker_index, slot, move_index].add(-1))),
+        current_pp=moves.current_pp.at[attacker_index, slot, move_index].set(jnp.maximum(0, pp - 1)))),
         used_move_ids=state.used_move_ids.at[attacker_index, slot, move_index].set(move.identifier[0]))
     return key, state
 
@@ -253,6 +277,7 @@ def dispatch_selected_move(key, state, attacker_index, move_index, continued=Fal
     """
     struggle = state.event_context.move_id == -1
     move = state.active_moves(attacker_index, move_index)
+    attempted_move = effective_move(state, attacker_index, move)
     explosion = move.detonates[0] & move.implemented[0]
     charge_move = jnp.isin(move.identifier[0], jnp.array([19, 76, 91, 143, 291, 340, 467, 553, 554, 566, 669, 800, 905])) & move.implemented[0]
 
@@ -270,7 +295,7 @@ def dispatch_selected_move(key, state, attacker_index, move_index, continued=Fal
 
     # Releases and Struggle bypass initial failure/charge checks. Preserve
     # that priority before selecting Explosion or Electro Shot preparation.
-    called = (v.called_move.called_move_id[attacker_index, 0] != 0) & (
+    called = ~v.queued_move.dancer_execution[attacker_index, 0] & (v.called_move.called_move_id[attacker_index, 0] != 0) & (
         v.called_move.called_move_id[attacker_index, 0] == move.identifier[0])
     # A called execution starts with the caller's ignoreAbility setting.
     # Its own effective attack ability can then set the flag during preparation.
@@ -305,7 +330,17 @@ def dispatch_selected_move(key, state, attacker_index, move_index, continued=Fal
         key,
         state,
     )
-    key, state = update_lock(key, state, attacker_index, move, continued)
+    # A copied Petal Dance may sample a rampage duration, but Dancer does
+    # not acquire a new repeat lock or overwrite an existing one.
+    lock = state.volatile_status.continuation.locked
+    dancing = state.volatile_status.queued_move.dancer_execution[attacker_index, 0]
+    existing = lock.move_id[attacker_index, 0] != 0
+    key, state = jax.lax.cond(
+        dancing & existing, _unchanged_key_state,
+        partial(update_lock, player=attacker_index, move=move, continued=continued), key, state)
+    v = state.volatile_status
+    preserved = jax.tree.map(partial(jnp.where, dancing), lock, v.continuation.locked)
+    state = state.replace(volatile_status=v.replace(continuation=v.continuation.replace(locked=preserved)))
     # Explosion's saved HP is action-local, even when the target was unaffected.
     state = jax.lax.cond(
         explosion & ready & ~struggle,
@@ -313,12 +348,13 @@ def dispatch_selected_move(key, state, attacker_index, move_index, continued=Fal
         _identity,
         state,
     )
-    return key, jax.lax.cond(
+    state = jax.lax.cond(
         continued | struggle,
         _identity,
         partial(finish_attempt, player=attacker_index, move=move),
         state,
     )
+    return key, consume_electric_charge(state, attacker_index, attempted_move, enabled=~struggle)
 
 
 def _fail_sleep_talk(k, s, *, player, move_index):
@@ -459,13 +495,20 @@ def _restore_sleep_talk_context(s, *, old_move, player, old_override):
 def _install_called_move(state, *, player, index, called, continued):
     """Temporarily install the selected previous move for the shared dispatch."""
     slot = state.active_index[player, 0]
+    original = state.active_moves(player, index)
     moves = jax.tree.map(partial(_replace_move_slot, player=player, slot=slot, index=index),
                          state.team.moves, called)
     state = state.replace(team=state.team.replace(moves=moves),
         event_context=state.event_context.replace(move_id=called.identifier[0]))
     v = state.volatile_status
     state = state.replace(volatile_status=v.replace(
-        called_move=v.called_move.replace(called_move_id=v.called_move.called_move_id.at[player, 0].set(called.identifier[0])),
+        called_move=v.called_move.replace(
+            called_move_id=v.called_move.called_move_id.at[player, 0].set(called.identifier[0]),
+            temporary_slot=v.called_move.temporary_slot.at[player, 0].set(index),
+            caller_id=v.called_move.caller_id.at[player, 0].set(original.identifier[0]),
+            caller_implemented=v.called_move.caller_implemented.at[player, 0].set(original.implemented[0]),
+            caller_pp=v.called_move.caller_pp.at[player, 0].set(original.current_pp[0]),
+            caller_max_pp=v.called_move.caller_max_pp.at[player, 0].set(original.max_pp[0])),
         queued_move=v.queued_move.replace(encore_overridden=v.queued_move.encore_overridden.at[player, 0].set(True))))
     # The release has already announced the move and must not run Protean twice.
     state = jax.lax.cond(continued, _identity,
@@ -476,10 +519,27 @@ def _install_called_move(state, *, player, index, called, continued):
 def _restore_copycat(state, *, player, slot, index, original, identifier, old_move):
     """Restore the caller's slot unless the called move replaced its identity."""
     unchanged = state.team.moves.identifier[player, slot, index, 0] == identifier
+    v = state.volatile_status
+    original = original.replace(current_pp=jnp.reshape(v.called_move.caller_pp[player, 0], (1,)))
     moves = jax.tree.map(partial(_restore_called_slot, player=player, slot=slot,
                                  index=index, unchanged=unchanged), state.team.moves, original)
-    return state.replace(team=state.team.replace(moves=moves),
+    return state.replace(team=state.team.replace(moves=moves), volatile_status=v.replace(
+                             called_move=v.called_move.replace(
+                                 temporary_slot=v.called_move.temporary_slot.at[player, 0].set(-1))),
                          event_context=state.event_context.replace(move_id=old_move))
+
+
+def _charge_pressure(state, player, move_index, move, enabled):
+    """Deduct the opposing Pressure holder's extra PP from the caller's slot."""
+    target = 1 - player
+    applies = (enabled & move.pressure_target[0] &
+               (state.ability[target, 0] == AbilityEnum.PRESSURE) &
+               (state.active_field('current_hp', target)[0] > 0))
+    slot = state.active_index[player, 0]
+    moves = state.team.moves
+    pp = moves.current_pp[player, slot, move_index]
+    current_pp = moves.current_pp.at[player, slot, move_index].set(jnp.maximum(0, pp - applies))
+    return state.replace(team=state.team.replace(moves=moves.replace(current_pp=current_pp)))
 
 
 def _execute_selected_or_called_move(key, state, player, move_index, sleep_talk, continued=False):
@@ -505,6 +565,13 @@ def _execute_selected_or_called_move(key, state, player, move_index, sleep_talk,
     failed = ready & (copycat | metronome) & ~allowed
     slot = state.active_index[player, 0]
     state = jax.lax.cond(failed, partial(_record_call_failure, player=player, identifier=original.identifier[0]), _identity, state)
+    pressure_move = jax.tree.map(partial(_choose_move_leaf, match=install), called, original)
+    pressure_enabled = (ready & ~failed & ~jnp.asarray(continued) & (old_move != -1) &
+                        ~state.volatile_status.queued_move.dancer_execution[player, 0])
+    state = _charge_pressure(state, player, move_index, pressure_move, pressure_enabled)
+    # Copycat and Metronome overwrite their own slot temporarily. Preserve the
+    # caller's post-Pressure PP in the snapshot that will be restored.
+    original = state.active_moves(player, selected)
     state = jax.lax.cond(install,
         partial(_install_called_move, player=player, index=selected, called=called, continued=continued), _identity, state)
     active_move = state.active_moves(player, selected)
@@ -519,6 +586,7 @@ def _execute_selected_or_called_move(key, state, player, move_index, sleep_talk,
         partial(_restore_copycat, player=player, slot=slot, index=selected,
                 original=original, identifier=called.identifier[0], old_move=old_move),
         _identity, state)
+    state = leppa_berry(state, player)
     return key, jax.lax.cond(
         (sleep_talk & ready) | install,
         partial(_restore_sleep_talk_context, old_move=old_move, player=player, old_override=old_override),

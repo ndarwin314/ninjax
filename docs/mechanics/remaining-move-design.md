@@ -11,10 +11,18 @@ the chosen dedicated-field approach.
 
 ## Current coverage contract
 
-The catalogue contains **685 moves**, including **625** with represented singles
-effects and **60** unavailable or unreviewed. The pinned random-battle inventory
-has **332 of 348** moves supported, leaving **16** gaps.
+The catalogue contains **685 moves**, including **643** with represented singles
+effects and **42** unavailable or unreviewed. All **348** moves in the pinned
+Random Battle inventory have represented singles effects.
 These are implementation counts, not exhaustive interaction-parity counts.
+
+Fickle Beam rolls its power boost on a damaging hit. Payback evaluates the
+target's queued action and whether it just switched in. Glaive Rush makes its
+user vulnerable to doubled damage and bypassed accuracy until the next move
+attempt or departure. Hyperspace Fury checks the user's effective Hoopa form,
+breaks Protect and bypasses Substitute. Sparkling Aria schedules the target's
+burn cure through the ordinary secondary gate and resolves it after the move
+if its user survived.
 
 The current inventory includes Judgment, Freeze-Dry and Flying Press, as well as
 Teleport, Chilly Reception, Baton Pass, Shed Tail, Raging Bull, six ordinary
@@ -37,6 +45,12 @@ belongs to a historical ruleset and requires a continuation that carries its tar
 | Dream Eater, Life Dew, Snore, Growth, Grav Apple, First Impression | Reuse the drain, healing, sleep, stat-stage, field-power and first-action paths with move-specific conditions. |
 | Psychic Fangs, Mortal Spin, Steel Roller, Hyper Drill, Mighty Cleave | Reuse screen clearing, hazard and binding cleanup, terrain removal, or protection bypass. Hyper Drill and Mighty Cleave leave the guard active. |
 | Bone Rush, Freezing Glare, Inferno, Smart Strike | Use existing multi-hit, status-secondary or sure-hit metadata. |
+| Attract, Charge | Attract uses the source-linked infatuation condition shared with Cute Charm. Charge raises Special Defense and adds the same Electric charge used by Electromorphosis. |
+| Tidy Up, Take Heart | Tidy Up clears both sides' hazards and both active substitutes before boosting Attack and Speed. Take Heart cures the user's status and boosts both special stats. |
+| Fillet Away, Clangorous Soul | Both require sufficient HP and at least one successful stage change before paying their direct HP cost. |
+| Dragon Darts, Dynamax Cannon, Pollen Puff | Dragon Darts uses two hits against the singles target. Dynamax Cannon and Pollen Puff use their ordinary damaging effects in singles without Dynamax or an ally target. |
+| Alluring Voice, Burning Jealousy, Avalanche | Successful stage raises are tracked by party slot until the turn ends or the Pokémon leaves. Alluring Voice and Burning Jealousy use that record for their secondary effects. Avalanche doubles intrinsic power after the user's current opponent damaged it this turn. |
+| Heal Bell | Cures the user's eligible team members, including benched Soundproof and Good as Gold holders whose abilities are inactive. |
 
 Focused checks are in `unit_tests/test_partial_move_wiring.py`,
 `test_move_category.py`, `test_ability_bypassing_moves.py` and
@@ -136,7 +150,7 @@ host and pass numeric, fixed-shape metadata into traced execution.
 | Moves | What the fields provide | Work still required |
 | --- | --- | --- |
 | Mist, Safeguard | Named `sideCondition` values | Add timers and checks in stat and status routing. |
-| Attract, Charge, Defense Curl, Dragon Cheer, Focus Energy, Magnet Rise, Minimize, Smack Down, Stockpile, Tar Shot | Their condition identity | Move-specific condition payloads, application rules, consumers and expiry. The condition string identifies the required handler. |
+| Defense Curl, Dragon Cheer, Focus Energy, Magnet Rise, Minimize, Smack Down, Stockpile, Tar Shot | Their condition identity | Move-specific condition payloads, application rules, consumers and expiry. The condition string identifies the required handler. |
 
 `selfSwitch` must retain its distinction between boolean `true`, `copyvolatile`
 and `shedtail`; reducing all three to a boolean loses transfer semantics.

@@ -43,8 +43,8 @@ class CuratedSet:
 def parse_sets(text: str) -> tuple[CuratedSet, ...]:
     """Read exports; omitted EVs=0, IVs=31, level=100, nature=Serious.
 
-    Unknown fields and malformed blocks raise errors rather than silently losing
-    settings. Tera Type supplies the Pokémon's configured transformation type.
+    Use the species in parentheses when an export includes a nickname.
+    Tera Type supplies the Pokémon's configured transformation type.
     """
     result = []
     for number, block in enumerate(re.split(r'\n\s*\n', text.strip()), 1):
@@ -55,9 +55,12 @@ def parse_sets(text: str) -> tuple[CuratedSet, ...]:
             species, separator, item = lines[0].partition(' @ ')
             if not species or (separator and not item):
                 raise ValueError('expected a species and, if specified, an item')
-            match = re.fullmatch(r'(.*?) \(([MF])\)', species)
+            match = re.fullmatch(r'(.*?) \(([MFN])\)', species)
             gender = match.group(2) if match else None
             species = match.group(1) if match else species
+            named = re.fullmatch(r'.+ \(([^()]+)\)', species)
+            if named:
+                species = named.group(1)
             fields = dict(species=species, item=item, level=100, tera_type=None, gender=gender, nature='Serious')
             stats = dict(EVs={s: 0 for s in STAT_NAMES}, IVs={s: 31 for s in STAT_NAMES})
             moves, seen = [], set()
@@ -71,12 +74,15 @@ def parse_sets(text: str) -> tuple[CuratedSet, ...]:
                         raise ValueError(f'unknown nature {value!r}')
                 else:
                     label, sep, value = line.partition(': ')
-                    if not sep or label not in ('Ability', 'Level', 'EVs', 'IVs', 'Tera Type'):
+                    if not sep or label not in ('Ability', 'Level', 'EVs', 'IVs', 'Tera Type', 'Shiny'):
                         raise ValueError(f'unrecognized field {line!r}')
                 if label in seen:
                     raise ValueError(f'duplicate field {label}')
                 seen.add(label)
-                if label in stats:
+                if label == 'Shiny':
+                    if value not in ('Yes', 'No'):
+                        raise ValueError(f'unknown shiny value {value!r}')
+                elif label in stats:
                     used = set()
                     for entry in value.split(' / '):
                         amount, name = entry.split()
@@ -88,8 +94,8 @@ def parse_sets(text: str) -> tuple[CuratedSet, ...]:
                 else:
                     key = {'Ability': 'ability', 'Level': 'level', 'Tera Type': 'tera_type'}.get(label, label)
                     fields[key] = int(value) if label == 'Level' else value
-            if len(moves) != 4 or 'ability' not in fields:
-                raise ValueError('each set needs an ability and four moves')
+            if not 1 <= len(moves) <= 4 or 'ability' not in fields:
+                raise ValueError('each set needs an ability and one to four moves')
             result.append(CuratedSet(**fields, moves=tuple(moves),
                 evs=tuple(stats['EVs'][s] for s in STAT_NAMES),
                 ivs=tuple(stats['IVs'][s] for s in STAT_NAMES)))
@@ -120,7 +126,7 @@ def make_sandbox_pool(sets):
         species = dex[species_id]
         plus, minus = NATURES[config.nature]
         records.append(dict(set=dict(species=config.species, level=config.level, tera_type=config.tera_type,
-            ability=config.ability, item=config.item,
+            ability=config.ability, item=config.item, gender=config.gender,
             moves=[re.sub('[^a-z0-9]', '', m.lower()) for m in config.moves],
             evs=dict(zip(STAT_NAMES, config.evs)), ivs=dict(zip(STAT_NAMES, config.ivs))),
             nature=dict(plus=plus, minus=minus), baseStats=species['baseStats'],
@@ -229,6 +235,17 @@ CURATED_ABILITIES = {
     'Shields Down': 'SHIELDS_DOWN', 'Zero to Hero': 'ZERO_TO_HERO',
     'Intrepid Sword': 'INTREPID_SWORD', 'Dauntless Shield': 'DAUNTLESS_SHIELD',
     'Gulp Missile': 'GULP_MISSILE', 'Tera Shift': 'TERA_SHIFT', 'Tera Shell': 'TERA_SHELL',
+    'Mold Breaker': 'MOLD_BREAKER', 'Teravolt': 'TERAVOLT', 'Turboblaze': 'TURBOBLAZE',
+    'Mycelium Might': 'MYCELIUM_MIGHT', 'Magic Bounce': 'MAGIC_BOUNCE', 'Mirror Armor': 'MIRROR_ARMOR',
+    'Analytic': 'ANALYTIC', 'Stakeout': 'STAKEOUT', 'Supreme Overlord': 'SUPREME_OVERLORD',
+    'Pressure': 'PRESSURE', 'Slow Start': 'SLOW_START', 'Truant': 'TRUANT', 'Dancer': 'DANCER',
+    'Sheer Force': 'SHEER_FORCE', 'Toxic Chain': 'TOXIC_CHAIN', 'Cursed Body': 'CURSED_BODY',
+    'Electromorphosis': 'ELECTROMORPHOSIS', 'Cute Charm': 'CUTE_CHARM', 'Magic Guard': 'MAGIC_GUARD',
+    'Moxie': 'MOXIE', 'Chilling Neigh': 'CHILLING_NEIGH', 'Grim Neigh': 'GRIM_NEIGH',
+    'As One (Glastrier)': 'AS_ONE_CHILLING', 'As One (Spectrier)': 'AS_ONE_GRIM',
+    'Battle Bond': 'BATTLE_BOND', 'Soul-Heart': 'SOUL_HEART',
+    'Berserk': 'BERSERK', 'Anger Shell': 'ANGER_SHELL', 'Harvest': 'HARVEST', 'Cud Chew': 'CUD_CHEW',
+    'Magician': 'MAGICIAN', 'Pickpocket': 'PICKPOCKET', 'Unburden': 'UNBURDEN',
 }
 
 
@@ -281,6 +298,9 @@ CURATED_ITEMS = {
     'Adamant Crystal': 'ADAMANT_CRYSTAL', 'Lustrous Globe': 'LUSTROUS_GLOBE',
     'Big Root': 'BIG_ROOT',
     'Rusted Sword': 'RUSTED_SWORD', 'Rusted Shield': 'RUSTED_SHIELD',
+    'Covert Cloak': 'COVERT_CLOAK', 'Leppa Berry': 'LEPPA_BERRY',
+    'Custap Berry': 'CUSTAP_BERRY', 'Eviolite': 'EVIOLITE',
+    'Scope Lens': 'SCOPE_LENS', 'Silver Powder': 'SILVER_POWDER',
 }
 
 

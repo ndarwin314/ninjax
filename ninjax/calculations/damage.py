@@ -5,6 +5,7 @@ import jax.numpy as jnp
 
 from ninjax.calculations.logic import triple_and, triple_or
 from ninjax.calculations.modifiers import (
+    CRIT_STAGES,
     apply_modifier,
     chain_modifier,
 )
@@ -22,6 +23,15 @@ from ninjax.side.queries import chain_defense_ability, is_floating, is_floating_
 
 
 Array = chex.Array
+
+
+def critical_hit_chance(move, ability, item, focus_energy, target_poisoned):
+    """Return the clamped probability using the source's effective ability and item."""
+    stage = (move.crit_stage + (ability == AbilityEnum.SUPER_LUCK) +
+             (item == ItemEnum.SCOPE_LENS) + 2 * jnp.asarray(focus_energy, jnp.int32) +
+             3 * ((ability == AbilityEnum.MERCILESS) & target_poisoned))
+    return CRIT_STAGES[jnp.clip(stage, 0, len(CRIT_STAGES) - 1)]
+
 
 def status_base_power(base_power, target_status, target_ability):
     """Resolve status-dependent base power multiplier for Hex and Infernal Parade"""
@@ -115,7 +125,9 @@ def compute_base_power(
         user_speed=1, target_speed=1, positive_stages=0, previous_failed=False,
         target_charging_move=0, item_suppressed=False, rooted_user=False, rooted_target=False,
         times_attacked=0, total_fainted=0, target_hurt=False, user_stats_lowered=False,
-        last_successful_move=0, stockpile_count=0, tera_floor=False) -> chex.Array:
+        last_successful_move=0, stockpile_count=0, tera_floor=False,
+        analytic_boost=False, supreme_overlord_fallen=0, electric_charge=False,
+        fickle_beam_boost=False) -> chex.Array:
     """Resolve live intrinsic power, then apply ordered power modifiers.
 
     BasePower event factors are chained as 4096-based integers in descending
@@ -150,12 +162,14 @@ def compute_base_power(
     # abilities are mutually exclusive; matching auras contribute only once.
     modifier = jnp.ones_like(power, dtype=jnp.int32) * 4096
     modifier = chain_attacker_power_modifiers(modifier, power, move, attacker.ability,
-        weather)
+        weather, analytic_boost, supreme_overlord_fallen)
     modifier = chain_aura_power_modifiers(modifier, move.type, attacker.ability, defender.ability)
     modifier = chain_status_and_defender_power_modifiers(modifier, move, attacker.ability,
         defender.ability, attacker.is_poisoned, attacker.status)
     modifier = chain_item_power_modifiers(modifier, move.type, attacker.item, attacker.form, attacker.species,
-                                          item_suppressed=jnp.asarray(item_suppressed) | (attacker.ability == AbilityEnum.KLUTZ))
+                                          item_suppressed=suppressed)
+    # Electric charge doubles the next Electric move at BasePower priority 9.
+    modifier = chain_modifier(modifier, 8192, jnp.asarray(electric_charge) & (move.type == Type.ELECTRIC))
     # Punk Rock priority 7 precedes terrain priority 6 and move priority 0.
     modifier = chain_modifier(modifier, 5325, (attacker.ability == AbilityEnum.PUNK_ROCK) & move.sound)
     modifier = chain_terrain_power_modifiers(modifier, move, terrain.terrain, grounded_user, grounded_target)
@@ -163,6 +177,7 @@ def compute_base_power(
     solar = (move.identifier == 76) | (move.identifier == 669)
     modifier = chain_modifier(modifier, 2048, solar & ((weather == WeatherEnum.RAIN) | (weather == WeatherEnum.SANDSTORM) | (weather == WeatherEnum.SNOW)))
     modifier = chain_move_power_modifiers(modifier, move, terrain.terrain, grounded_user, raw_effectiveness, defender, attacker.status)
+    modifier = chain_modifier(modifier, 8192, fickle_beam_boost)
     # BasePower modifiers chain at the same priority as the other move effects.
     history_boost = ((move.identifier == 372) & target_hurt) | (
         (move.identifier == 808) & user_stats_lowered) | (
@@ -180,7 +195,8 @@ def compute_base_power(
     return jnp.where(tera_floor, jnp.maximum(60, power), power)
 
 
-def chain_attacker_power_modifiers(modifier, power, move, ability, weather):
+def chain_attacker_power_modifiers(modifier, power, move, ability, weather,
+                                   analytic_boost=False, supreme_overlord_fallen=0):
     """Chain attacker effects at priorities 30, 23 and 21, before auras."""
     modifier = chain_modifier(modifier, 6144,
         (ability == AbilityEnum.TECHNICIAN) & (apply_modifier(power, modifier) <= 60))
@@ -192,8 +208,15 @@ def chain_attacker_power_modifiers(modifier, power, move, ability, weather):
     # Priority 21; these abilities are mutually exclusive on the user.
     sand = (ability == AbilityEnum.SAND_FORCE) & (weather == WeatherEnum.SANDSTORM) & (
         (move.type == Type.ROCK) | (move.type == Type.GROUND) | (move.type == Type.STEEL))
-    return chain_modifier(modifier, 5325,
-        sand | ((ability == AbilityEnum.TOUGH_CLAWS) & move.contact))
+    analytic = (ability == AbilityEnum.ANALYTIC) & jnp.asarray(analytic_boost)
+    power_only = ((ability == AbilityEnum.SHEER_FORCE) &
+                  ((move.identifier == 905) | (move.identifier == 856)))
+    modifier = chain_modifier(modifier, 5325,
+        sand | ((ability == AbilityEnum.TOUGH_CLAWS) & move.contact) | analytic |
+        ((move.move_flags & MoveFlags.SHEER_FORCE_BOOST) != 0) | power_only)
+    fallen = jnp.clip(jnp.asarray(supreme_overlord_fallen), 0, 5)
+    factor = jnp.array([4096, 4506, 4915, 5325, 5734, 6144], dtype=jnp.int32)[fallen]
+    return chain_modifier(modifier, factor, ability == AbilityEnum.SUPREME_OVERLORD)
 
 
 def chain_aura_power_modifiers(modifier, move_type, attacker_ability, defender_ability):
@@ -225,6 +248,7 @@ def chain_item_power_modifiers(modifier, move_type, item, form, species, item_su
         ((item == ItemEnum.HEARTHFLAME_MASK) & ((form == FormEnum.OGERPON_HEARTHFLAME) | (form == FormEnum.OGERPON_HEARTHFLAME_TERA))) |
         ((item == ItemEnum.CORNERSTONE_MASK) & ((form == FormEnum.OGERPON_CORNERSTONE) | (form == FormEnum.OGERPON_CORNERSTONE_TERA))))
     type_boost = (((item == ItemEnum.MAGNET) & (move_type == Type.ELECTRIC)) |
+        ((item == ItemEnum.SILVER_POWDER) & (move_type == Type.BUG) & ~jnp.asarray(item_suppressed)) |
         ((item == ItemEnum.SILK_SCARF) & (move_type == Type.NORMAL)) |
         ((item == ItemEnum.SOUL_DEW) & ((species == 380) | (species == 381)) &
             ((move_type == Type.DRAGON) | (move_type == Type.PSYCHIC))) |
@@ -296,11 +320,15 @@ def compute_base_damage(
         attacker_status,
         defender_status,
         flash_fire_boosted=False,
-        *, offensive_modifier=4096, defensive_modifier=4096,
+        *, offensive_modifier=4096, defensive_modifier=4096, stakeout_boost=False,
 ) -> Array:
     """Select the stage-adjusted stats and apply each stat's complete chain."""
     offense = _chain_offensive_ability(offensive_modifier, attacker_ability,
         defender_ability, move, hp_percent, attacker_status, flash_fire_boosted)
+    # The pinned ModifyAtk/ModifySpA event uses move category even when the
+    # move selects another Pokémon's stat or uses Defense for its offense.
+    offense = chain_modifier(offense, 8192,
+        (attacker_ability == AbilityEnum.STAKEOUT) & jnp.asarray(stakeout_boost))
     defense = chain_defense_ability(defensive_modifier, defender_ability,
                                     defender_status, move.defensive_stat)
     sword = (attacker_ability == AbilityEnum.SWORD_OF_RUIN) & (defender_ability != AbilityEnum.SWORD_OF_RUIN)
@@ -381,7 +409,8 @@ def defender_damage_modifier(ability, move_type, category, contact, sound, effec
 
 
 def final_damage_modifier(user_ability, target_ability, item, move, effectiveness,
-                          is_crit, full_hp, screen, user_speed, target_speed, semi_damage_boost=False):
+                          is_crit, full_hp, screen, user_speed, target_speed, semi_damage_boost=False,
+                          glaive_rush=False):
     """Chain singles ModifyDamage effects by Speed, then effect type.
 
     Represented callbacks have priority zero. Faster holders execute first;
@@ -394,6 +423,7 @@ def final_damage_modifier(user_ability, target_ability, item, move, effectivenes
         move.contact, move.sound, effectiveness, full_hp)
     # A target's Fly/Dig/Dive callback follows its ability at the same speed.
     target = chain_modifier(target, 8192, semi_damage_boost)
+    target = chain_modifier(target, 8192, glaive_rush)
     held = jnp.where(item == ItemEnum.LIFE_ORB, 5324,
         jnp.where((item == ItemEnum.EXPERT_BELT) & (effectiveness > 1), 4915, 4096))
     target_first = target_speed > user_speed
@@ -416,7 +446,7 @@ def compute_damage_multipliers(
         is_crit, damage_roll,
         gravity_active=False, *,effectiveness=None, screen=False,
         user_speed=1, target_speed=1, semi_damage_boost=False, stab_types=None,
-        stellar_boost=False) -> Array:
+        stellar_boost=False, glaive_rush=False) -> Array:
     """Apply weather, crit, random, STAB, types, burn and final modifiers.
 
     Critical hits, random rolls and type resistance truncate independently.
@@ -442,7 +472,7 @@ def compute_damage_multipliers(
         move.move_type, move.identifier)
     modifier = final_damage_modifier(attacker.ability, defender.ability, attacker.item,
         move, effectiveness, is_crit, defender.current_hp >= defender.max_hp,
-        screen, user_speed, target_speed, semi_damage_boost)
+        screen, user_speed, target_speed, semi_damage_boost, glaive_rush)
     damage = apply_modifier(damage, modifier)
     return jnp.where(effectiveness > 0, jnp.maximum(1, damage) & 65535, 0)
 

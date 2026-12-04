@@ -33,6 +33,8 @@ class FormEnum(JaxEnum):
     OGERPON_HEARTHFLAME_TERA = 23
     OGERPON_CORNERSTONE_TERA = 24
     TERAPAGOS_STELLAR = 25
+    GRENINJA_BOND = 26
+    HOOPA_UNBOUND = 27
 
 
 class Type(JaxEnum):

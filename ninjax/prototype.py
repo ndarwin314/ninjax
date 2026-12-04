@@ -38,10 +38,11 @@ def random_actions(key, mask):
     return jnp.where(mask[:, 14], 14, choice)
 
 
-def run(reference_path, seed=0, max_decisions=1000):
+def run(reference_path, seed=0, max_decisions=1000, *, sleep_clause=False):
+    """Run a trace-derived sandbox with the selected sleep rule."""
     reference = json.loads(Path(reference_path).read_text())
     teams, omissions = make_sandbox_teams(reference)
-    result = _run_teams(teams, omissions, seed, max_decisions)
+    result = _run_teams(teams, omissions, seed, max_decisions, sleep_clause=sleep_clause)
     return {'reference_revision': reference['revision'], **result}
 
 
@@ -52,8 +53,9 @@ def _sandbox_step(max_turns):
     return jax.jit(env.step)
 
 
-def _run_teams(teams, omissions, seed, max_decisions, max_turns=100):
-    env = Battle(teams, BattleParams(max_steps_in_episode=max_turns))
+def _run_teams(teams, omissions, seed, max_decisions, max_turns=100, *, sleep_clause=False):
+    """Play caller-supplied teams until the episode ends or the decision cap trips."""
+    env = Battle(teams, BattleParams(max_steps_in_episode=max_turns, sleep_clause=sleep_clause))
     key, battle_key = jax.random.split(jax.random.key(seed))
     state, timestep = env.reset(battle_key)
     step = _sandbox_step(max_turns)
@@ -71,20 +73,20 @@ def _run_teams(teams, omissions, seed, max_decisions, max_turns=100):
                           'hp': state.battle.active.current_hp[:, 0].tolist()})
     if not bool(timestep.last()):
         raise RuntimeError('Decision cap reached without termination')
-    return {'seed': seed, 'sandbox': 'neutral abilities/items; unsupported moves unavailable',
+    return {'seed': seed, 'sleep_clause': sleep_clause, 'sandbox': 'neutral abilities/items; unsupported moves unavailable',
             'omissions': omissions, 'turns': int(state.turn), 'reward': timestep.reward.tolist(), 'decisions': decisions}
 
 
 
-def run_curated(path=None, seed=0, max_decisions=1000, max_turns=100, abilities=False, items=False):
-    """Generate and run two teams from curated exports, reporting all omissions."""
+def run_curated(path=None, seed=0, max_decisions=1000, max_turns=100, abilities=False, items=False, *, sleep_clause=False):
+    """Run two sampled curated teams with the selected mechanics and report omissions."""
     path = Path(path) if path is not None else DEFAULT_SETS
     sets = load_sets(path)
     pool, reports = make_item_pool(sets, abilities=abilities) if items else (make_ability_pool if abilities else make_sandbox_pool)(sets)
     teams, indices = sample_teams(jax.random.fold_in(jax.random.key(seed), 0), pool)
     chosen = indices.tolist()
     omissions = [reports[i] for side in chosen for i in side]
-    result = _run_teams(teams, omissions, seed, max_decisions, max_turns)
+    result = _run_teams(teams, omissions, seed, max_decisions, max_turns, sleep_clause=sleep_clause)
     if abilities:
         result['sandbox'] = 'verified curated abilities enabled; neutral items; unsupported moves/abilities omitted'
     if items:
@@ -96,6 +98,7 @@ def run_curated(path=None, seed=0, max_decisions=1000, max_turns=100, abilities=
 
 
 def main():
+    """Run a reference or curated sandbox from the command line."""
     parser = argparse.ArgumentParser(description=__doc__)
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument('--reference')
@@ -104,12 +107,17 @@ def main():
     parser.add_argument('--output', default=None)
     parser.add_argument('--abilities', action='store_true', help='Enable verified abilities with --curated')
     parser.add_argument('--items', action='store_true', help='Enable represented items with --curated')
+    parser.add_argument('--sleep-clause', action='store_true', help='Enable Showdown Sleep Clause')
     args = parser.parse_args()
     if args.abilities and not args.curated:
         parser.error('--abilities requires --curated')
     if args.items and not args.curated:
         parser.error('--items requires --curated')
-    result = run_curated(args.curated, args.seed, abilities=args.abilities, items=args.items) if args.curated else run(args.reference, args.seed)
+    if args.curated:
+        result = run_curated(args.curated, args.seed, abilities=args.abilities, items=args.items,
+                             sleep_clause=args.sleep_clause)
+    else:
+        result = run(args.reference, args.seed, sleep_clause=args.sleep_clause)
     if args.output:
         Path(args.output).write_text(json.dumps(result, indent=2) + '\n')
     print(json.dumps({k: v for k, v in result.items() if k not in ('decisions', 'omissions')}))

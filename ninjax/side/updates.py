@@ -57,6 +57,7 @@ def write_normal_boosts(state: BattleState, side_idx, idx, val) -> BattleState:
     old = state.boosts.normal_boosts[side_idx]
     new = StatBoosts(normal_boosts=old.at[idx].add(val), acc_boosts=state.boosts.acc_boosts[side_idx])
     state = set_boosts(state, side_idx, new)
+    state = remember_stat_raise(state, side_idx, jnp.any(new.normal_boosts > old))
     return remember_stat_drop(state, side_idx, jnp.any(new.normal_boosts < old))
 
 
@@ -72,6 +73,15 @@ def remember_stat_drop(state, player, lowered):
     lowered = history.stats_lowered_this_turn[player, slot] | lowered
     return state.replace(damage_history=history.replace(
         stats_lowered_this_turn=history.stats_lowered_this_turn.at[player, slot].set(lowered)))
+
+
+def remember_stat_raise(state, player, raised):
+    """Track an actual boost until the active Pokémon departs or the turn ends."""
+    slot = state.active_index[player, 0]
+    history = state.damage_history
+    raised = history.stats_raised_this_turn[player, slot] | raised
+    return state.replace(damage_history=history.replace(
+        stats_raised_this_turn=history.stats_raised_this_turn.at[player, slot].set(raised)))
 
 
 def conditional_set_boosts(state: BattleState, side_idx, new_boosts, cond):

@@ -7,6 +7,7 @@ from jax import lax, random
 
 from ninjax.enums.abilities import AbilityEnum
 from ninjax.enums.pokemon import Status
+from ninjax.knowledge import remember_ability
 from ninjax.records.events import Cause, EventKind, emit
 from ninjax.side.item_effects import after_hp_change
 from ninjax.side.state import BattleState
@@ -86,12 +87,24 @@ def _before_move_confusion_check(args, *, player_idx):
         _before_move_result, (key, state))
 
 
+def _before_move_attract_check(args, *, player_idx):
+    """Attempt the infatuation failure after confusion and before paralysis."""
+    key, state = args
+    key, subkey = random.split(key)
+    state = emit(state, EventKind.CONDITION, player_idx, detail=213, before=1, after=1)
+    return key, state, random.bernoulli(subkey)
+
+
 def before_move(key: chex.PRNGKey, state: BattleState, player_idx,
                 restriction_blocked=False, defrost_move=False, sleep_usable=False):
     """Resolve represented status and volatile interruptions before an action.
 
     Return the advanced key, immutable state and a scalar interruption flag.
+    Glaive Rush expires before any check can prevent the action.
     """
+    volatile = state.volatile_status
+    state = state.replace(volatile_status=volatile.replace(
+        glaive_rush=volatile.glaive_rush.at[player_idx, 0].set(False)))
     actor = state.active[player_idx]
     old_sleep = actor.sleep_counter
     sleep = jnp.maximum(0, old_sleep - jnp.where(state.ability[player_idx, 0] == AbilityEnum.EARLY_BIRD, 2, 1))
@@ -105,14 +118,31 @@ def before_move(key: chex.PRNGKey, state: BattleState, player_idx,
     frozen = (actor.status[0] == Status.FREEZE) & ~jnp.asarray(defrost_move).reshape(())
     key, state, freeze_blocked = lax.cond(frozen, freeze_check,
         _before_move_result, (key, state))
-    higher_blocked = (((state.active.status[player_idx, 0] == Status.SLEEP) & ~jnp.asarray(sleep_usable).reshape(())) | freeze_blocked |
-                      state.volatile_status.flinched[player_idx, 0] | jnp.asarray(restriction_blocked).reshape(()))
+    status_blocked = ((state.active.status[player_idx, 0] == Status.SLEEP) &
+                      ~jnp.asarray(sleep_usable).reshape(())) | freeze_blocked
+    v = state.volatile_status
+    ability = v.ability_state
+    truant = (state.ability[player_idx, 0] == AbilityEnum.TRUANT) & ~status_blocked
+    loaf = truant & ability.truant_loaf[player_idx, 0]
+    state = state.replace(volatile_status=v.replace(ability_state=ability.replace(
+        truant_loaf=ability.truant_loaf.at[player_idx, 0].set(
+            jnp.where(truant, ~ability.truant_loaf[player_idx, 0], ability.truant_loaf[player_idx, 0])))))
+    state = remember_ability(state, player_idx, AbilityEnum.TRUANT, loaf)
+    state = emit(state, EventKind.ABILITY, player_idx, detail=AbilityEnum.TRUANT, enabled=loaf)
+    higher_blocked = (status_blocked | loaf | state.volatile_status.flinched[player_idx, 0] |
+                      jnp.asarray(restriction_blocked).reshape(()))
     confusion_check = partial(_before_move_confusion_check, player_idx=player_idx)
     confused = (state.volatile_status.confusion_turns[player_idx, 0] > 0) & ~higher_blocked
     key, state, self_hit = lax.cond(confused, confusion_check,
         _before_move_result, (key, state))
+    attraction = state.volatile_status.infatuation_source_slot[player_idx, 0]
+    source = 1 - player_idx
+    attracted = ((attraction >= 0) & (attraction == state.active_index[source, 0]) &
+                 (state.active_field('current_hp', source)[0] > 0) & ~higher_blocked & ~self_hit)
+    key, state, infatuation_blocked = lax.cond(attracted,
+        partial(_before_move_attract_check, player_idx=player_idx), _before_move_result, (key, state))
     key, subkey = random.split(key)
     roll = random.uniform(subkey)
     fully_paralyzed = (state.active.status[player_idx] == Status.PARALYZE) & (roll < .25)
-    interrupted = higher_blocked | self_hit | fully_paralyzed
+    interrupted = higher_blocked | self_hit | infatuation_blocked | fully_paralyzed
     return key, state, interrupted.reshape(())

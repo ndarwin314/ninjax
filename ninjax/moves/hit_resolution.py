@@ -11,9 +11,10 @@ from ninjax.calculations.damage import (
     compute_base_damage,
     compute_base_power,
     compute_damage_multipliers,
+    critical_hit_chance,
     hit_type_effectiveness,
 )
-from ninjax.calculations.modifiers import CRIT_STAGES
+from ninjax.calculations.modifiers import chain_modifier
 from ninjax.calculations.stats import raw_boosted_stats
 from ninjax.enums.abilities import AbilityEnum
 from ninjax.enums.items import ItemEnum
@@ -114,14 +115,26 @@ def _early_item_effects(state, *, player, target, move):
         partial(apply_flung_item, target=target, item=move.flung_item[0])), state)
 
 
-def _run_secondary_effects(k, s, *, attacker_idx, move, reached_target):
+def _run_secondary_effects(k, s, *, attacker_idx, move, reached_target, target_raised):
     """Roll target effects on a direct hit, and user effects on either recipient."""
-    return secondary_effects(k, s, attacker_idx, move, reached_target=reached_target)
+    return secondary_effects(k, s, attacker_idx, move, reached_target=reached_target,
+                             target_raised=target_raised)
 
 
 def _run_after_damage(s, *, attacker_idx, move):
     """Apply move callbacks that run after damage or Substitute interception."""
     return after_damage(s, attacker_idx, move)
+
+
+def _roll_fickle_beam(key):
+    """Roll the 30 percent BasePower event for a hit that reached damage calculation."""
+    key, roll_key = random.split(key)
+    return key, random.bernoulli(roll_key, .3)
+
+
+def _no_power_roll(key):
+    """Keep the damage key for moves without a random power factor."""
+    return key, jnp.bool_(False)
 
 
 def resolve_damaging_hit(key, state: BattleState, attacker_idx, move: Move, hit_index=0):
@@ -204,6 +217,22 @@ def resolve_damaging_hit(key, state: BattleState, attacker_idx, move: Move, hit_
                   (move.type[0] != Type.NONE) & (native_priority <= 0) &
                   (move.hit_rule[0] == HitRule.SINGLE) & (move.identifier[0] != 251) &
                   ~excluded_callback & ~fixed_damage[0])
+    queued = state.volatile_status.queued_move
+    target_idx = 1 - attacker_idx
+    target_pending = (queued.pending_move[target_idx, 0] &
+                      (queued.pending_actor_slot[target_idx, 0] == state.active_index[target_idx, 0]) &
+                      (state.active_field('current_hp', target_idx)[0] > 0))
+    # Avalanche doubles intrinsic power only after this opponent actually dealt
+    # damage to this party slot during the current turn.
+    target_slot = state.active_index[target_idx, 0]
+    # The move's secondary sees earlier raises, before this hit's Stamina or item reaction.
+    target_raised = state.damage_history.stats_raised_this_turn[target_idx, target_slot]
+    hit_by_target = state.damage_history.damaged_by_this_turn[attacker_idx, slot, target_slot]
+    newly_switched = state.volatile_status.entry_turn[target_idx, 0] == state.turn_number
+    double_power = ((move.identifier == 419) & hit_by_target) | (
+        (move.identifier == 371) & ~target_pending & ~newly_switched)
+    move = move.replace(base_power=jnp.where(double_power, move.base_power * 2, move.base_power))
+    key, fickle_boost = jax.lax.cond(move.identifier[0] == 907, _roll_fickle_beam, _no_power_roll, key)
     power = compute_base_power(
         attacker,
         hit_defender,
@@ -219,6 +248,10 @@ def resolve_damaging_hit(key, state: BattleState, attacker_idx, move: Move, hit_
         rooted_target=state.volatile_status.residuals.ingrain[1-attacker_idx, 0] != 0,
         times_attacked=state.damage_history.times_attacked[attacker_idx, state.active_index[attacker_idx, 0]],
         total_fainted=state.damage_history.total_fainted[attacker_idx],
+        electric_charge=state.volatile_status.electric_charge[attacker_idx, 0],
+        fickle_beam_boost=fickle_boost,
+        analytic_boost=~target_pending,
+        supreme_overlord_fallen=state.volatile_status.ability_state.supreme_overlord_fallen[attacker_idx, 0],
         target_hurt=state.damage_history.hurt_this_turn[1-attacker_idx, state.active_index[1-attacker_idx, 0]],
         user_stats_lowered=state.damage_history.stats_lowered_this_turn[attacker_idx, state.active_index[attacker_idx, 0]],
         last_successful_move=state.damage_history.last_successful_move_this_turn,
@@ -228,13 +261,8 @@ def resolve_damaging_hit(key, state: BattleState, attacker_idx, move: Move, hit_
                                             state.volatile_status.embargo_turns[attacker_idx]),
     )
     key, one, two = random.split(key, num=3)
-    # crit multiplier
-    # battle armor prevents crits
-    crit_stage = (move.crit_stage+
-                  (attacker.ability==AbilityEnum.SUPER_LUCK)[0] +
-                  2 * state.volatile_status.focus_energy[attacker_idx, 0] +
-                  3*jnp.logical_and(attacker.ability==AbilityEnum.MERCILESS, defender.is_poisoned))
-    crit_chance = CRIT_STAGES[jnp.clip(crit_stage, 0, len(CRIT_STAGES) - 1)] * (hit_defender.ability != AbilityEnum.BATTLE_ARMOR)
+    crit_chance = critical_hit_chance(move, attacker.ability, attacker.item,
+        state.volatile_status.focus_energy[attacker_idx, 0], defender.is_poisoned)
     is_crit = (((random.uniform(one) < crit_chance) | move.always_crit) &
                (hit_defender.ability != AbilityEnum.BATTLE_ARMOR) & ~fixed_damage)
     state = emit(state, EventKind.CRITICAL, 1-attacker_idx, enabled=is_crit)
@@ -263,7 +291,11 @@ def resolve_damaging_hit(key, state: BattleState, attacker_idx, move: Move, hit_
     )
 
 
-    offensive_modifier = stat_modifier(state, attacker_idx, move.offensive_stat, weather)
+    offensive_modifier = stat_modifier(state, attacker_idx, move.offensive_stat, weather, eviolite=False)
+    # Body Press selects Defense but uses the physical ModifyAtk event.
+    slow_body_press = ((move.identifier[0] == 776) & (attacker.ability[0] == AbilityEnum.SLOW_START) &
+                       (state.volatile_status.ability_state.slow_start_turns[attacker_idx, 0] > 0))
+    offensive_modifier = chain_modifier(offensive_modifier, 2048, slow_body_press)
     defensive_modifier = stat_modifier(state, 1 - attacker_idx, move.defensive_stat, weather,
                                        ability=hit_defender.ability[0])
     base_damage = compute_base_damage(
@@ -279,6 +311,7 @@ def resolve_damaging_hit(key, state: BattleState, attacker_idx, move: Move, hit_
         defender.status,
         state.volatile_status.ability_state.flash_fire[attacker_idx],
         offensive_modifier=offensive_modifier, defensive_modifier=defensive_modifier,
+        stakeout_boost=state.volatile_status.entry_turn[1 - attacker_idx, 0] == state.turn_number,
     )
 
     screen = jnp.where(move.move_type == MoveType.PHYSICAL, state.side_conditions.reflect[1-attacker_idx, 0] > 0,
@@ -287,7 +320,13 @@ def resolve_damaging_hit(key, state: BattleState, attacker_idx, move: Move, hit_
     ident = move.identifier[0]
     early_item = (ident == 450) | (ident == 365) | (ident == 510) | (move.flung_item[0] != ItemEnum.NONE)
     theft = (ident == 168) | (ident == 343)
-    defer_hp_items = early_item | theft | (ident == 282) | (ident == 917)
+    threshold_ability = ((hit_defender.ability[0] == AbilityEnum.BERSERK) |
+                         (hit_defender.ability[0] == AbilityEnum.ANGER_SHELL))
+    suppresses_after_hit = (((move.move_flags[0] & MoveFlags.SHEER_FORCE_BOOST) != 0) &
+                            (attacker.ability[0] == AbilityEnum.SHEER_FORCE))
+    threshold_defer = (threshold_ability & (move.hit_rule[0] == HitRule.SINGLE) &
+                       (ident != 251) & ~suppresses_after_hit)
+    defer_hp_items = early_item | theft | (ident == 282) | (ident == 917) | threshold_defer
     # Exceptional moves strike these charge states at double damage; Bounce
     # uses a separate BasePower callback instead of Fly's damage callback.
     semi_bonus = ((charging == 19) & ((ident == 16) | (ident == 239))) | (
@@ -298,7 +337,7 @@ def resolve_damaging_hit(key, state: BattleState, attacker_idx, move: Move, hit_
         effectiveness=damage_effectiveness, screen=screen,
         user_speed=user_speed, target_speed=target_speed, semi_damage_boost=semi_bonus,
         stab_types=state.effective_types(attacker_idx, include_added=True, ignore_tera=True),
-        stellar_boost=stellar_boost)
+        stellar_boost=stellar_boost, glaive_rush=state.volatile_status.glaive_rush[target_idx, 0])
     # Gen 9 Unseen Fist bypasses Protect without reducing damage.
 
     # Fixed damage ignores damage modifiers (including screens), but reaches
@@ -363,6 +402,10 @@ def resolve_damaging_hit(key, state: BattleState, attacker_idx, move: Move, hit_
     records_counter = ~intercepted & (history.counter_prepared[target_idx] == move.move_type[0])
     history = history.replace(
         times_attacked=history.times_attacked.at[target_idx, slot].add(1),
+        damaged_by_this_turn=history.damaged_by_this_turn.at[
+            target_idx, slot, state.active_index[attacker_idx, 0]].set(
+                history.damaged_by_this_turn[target_idx, slot, state.active_index[attacker_idx, 0]] |
+                (~intercepted & (actual_loss[0] > 0))),
         counter_damage=history.counter_damage.at[target_idx, slot].set(
             jnp.where(records_counter, actual_loss[0] * 2, history.counter_damage[target_idx, slot])),
         counter_category=history.counter_category.at[target_idx, slot].set(
@@ -430,13 +473,14 @@ def resolve_damaging_hit(key, state: BattleState, attacker_idx, move: Move, hit_
         partial(steal_item, recipient=attacker_idx, holder=target_idx, holder_ability=holder_ability), _identity, state)
     key, state = jax.lax.cond(
         ~intercepted | jnp.any(move.secondaries.user_stages != 0),
-        partial(_run_secondary_effects, attacker_idx=attacker_idx, move=move, reached_target=~intercepted),
+        partial(_run_secondary_effects, attacker_idx=attacker_idx, move=move,
+                reached_target=~intercepted, target_raised=target_raised),
         _unchanged_key_state,
         key,
         state,
     )
     # Item mutation and Psychic Noise's Heal Block precede the berry HP check.
-    state = jax.lax.cond(defer_hp_items & ~intercepted,
+    state = jax.lax.cond(defer_hp_items & ~threshold_defer & ~intercepted,
         partial(after_hp_change, player=target_idx), _identity, state)
     # Explicit target thawing runs after secondaries, so Scald cannot burn a
     # frozen target on the same hit that thaws it. Substitute blocks the thaw.

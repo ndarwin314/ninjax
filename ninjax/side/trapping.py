@@ -110,7 +110,10 @@ def clear_source_linked(state, source):
     r = v.residuals
     state = emit(state, EventKind.CONDITION, target, detail=903, before=1, after=0,
                  enabled=r.syrup_turns[target, 0] > 0)
+    state = emit(state, EventKind.CONDITION, target, detail=213, before=1, after=0,
+                 enabled=v.infatuation_source_slot[target, 0] >= 0)
     return state.replace(volatile_status=v.replace(
+        infatuation_source_slot=v.infatuation_source_slot.at[target, 0].set(-1),
         trapping=v.trapping.replace(lock_source_slot=v.trapping.lock_source_slot.at[target, 0].set(-1)),
         residuals=r.replace(syrup_source_slot=r.syrup_source_slot.at[target, 0].set(-1),
                              syrup_turns=r.syrup_turns.at[target, 0].set(0))))

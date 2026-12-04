@@ -257,7 +257,6 @@ class AbilityEnum(JaxEnum):
     CURIOUS_MEDICINE = auto()
     TRANSISTOR = auto() # done
     DRAGONS_MAW = auto() # done
-    CHILLING_NEIGH = MOXIE
     GRIM_NEIGH = auto() # in singles this is functionally identical to soul heart but eventually i want to implement doubles
     AS_ONE_CHILLING = auto()
     AS_ONE_GRIM = auto() #so if these were flag enums i could just or them but there are over 300 abilities so idk if i want to make this a flag enum
@@ -312,3 +311,5 @@ class AbilityEnum(JaxEnum):
     CORROSION = auto()
     SYNCHRONIZE = auto()
     POISON_PUPPETEER = auto()
+    CHILLING_NEIGH = auto()
+    UNBURDEN = auto()

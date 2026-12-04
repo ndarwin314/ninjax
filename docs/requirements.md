@@ -7,6 +7,10 @@
   to validate the targeted interactions.
 - Accept two caller-provided teams of six Pokémon. Optional team selection lets
   each player bring a nonempty subset before the first turn.
+- Support singles with or without Showdown Sleep Clause. By default, each
+  eligible Pokémon can fall asleep independently. With the clause enabled,
+  one living opponent-induced sleeper on a side blocks further opposing sleep
+  until that Pokémon wakes, is cured, or faints. Self-inflicted sleep is exempt.
 - Advance the environment with one action per player per decision. In singles,
   players choose a move or switch during a turn and supply a continuation,
   replacement, revival choice, or inactive no-op when the phase calls for it.

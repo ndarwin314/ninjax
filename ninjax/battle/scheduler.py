@@ -12,23 +12,26 @@ from ninjax.battle.field import step_field
 from ninjax.battle.ordering import action_order
 from ninjax.battle.terastallization import tera_eligible, terastallize
 from ninjax.battle.types import ActionType, Phase, Transformation
-from ninjax.enums.moves import MoveResult, MoveType
+from ninjax.enums.moves import MoveFlags, MoveResult, MoveType
+from ninjax.enums.abilities import AbilityEnum
+from ninjax.knowledge import remember_ability
 from ninjax.moves.properties import effective_priority
 from ninjax.moves.execution import continuation_move, continuation_slot
 from ninjax.records.events import Cause, EventKind, capture_conditions_from_values, condition_values, emit
 from ninjax.records.hits import HitOutcome
 from ninjax.enums.pokemon import Status
 from ninjax.side.form_effects import reactive_form_update
-from ninjax.side.item_effects import refresh_paradox
+from ninjax.side.item_effects import custap_priorities, refresh_paradox
 from ninjax.side.illusion import record_public_moves
+from ninjax.side.property_effects import _unpack_bank
 from ninjax.side.state import InstructRequest
 
 
 def _queued_move_order(p, i, ident, *, battle):
-    """Read the selected move's integer priority and same-bracket modifier."""
+    """Read the selected move's integer priority, fractional modifier and category."""
     move = continuation_move(battle, p, ident, i)
     slows = mycelium_might_applies(battle.ability[p, 0], move.move_type[0])
-    return effective_priority(battle, p, move)[0], jnp.where(slows, -1, 0)
+    return effective_priority(battle, p, move)[0], jnp.where(slows, -1, 0), move.move_type[0]
 
 
 def _continuation_id(volatile):
@@ -51,15 +54,23 @@ def _queue_actions(current, actions):
     release_ids = jnp.where(continuing, continuation_id[:, 0], 0)
     attack = (actions.move_type == ActionType.ATTACK) & (actions.index < 4)
     has_move = attack | continuing
-    priorities, fractional = jax.vmap(partial(_queued_move_order, battle=current.battle))(players, indices, release_ids)
+    priorities, fractional, move_types = jax.vmap(partial(_queued_move_order, battle=current.battle))(
+        players, indices, release_ids)
+    struggle = (actions.move_type == ActionType.ATTACK) & (actions.index == 4)
+    recharge = (actions.move_type == ActionType.CONTINUED) & v.continuation.recharging[:, 0]
+    ordinary_action = has_move | struggle | recharge
+    move_types = jnp.where(struggle | recharge, MoveType.PHYSICAL, move_types)
+    fractional = jnp.where(struggle | recharge, 0, fractional)
+    battle, fractional = custap_priorities(current.battle, move_types, fractional, ordinary_action)
     priorities = jnp.where(actions.move_type == ActionType.SWITCH, 7, jnp.where(has_move, priorities, 0))
-    first, second = action_order(order_key, current.battle, priorities,
-                                 fractional_priority=jnp.where(has_move, fractional, 0))
+    first, second = action_order(order_key, battle, priorities,
+                                 fractional_priority=jnp.where(ordinary_action, fractional, 0))
     chosen_ids = move_ids[jnp.arange(2), indices]
     prepared = jnp.where(attack & ((chosen_ids == 264) | (chosen_ids == 690)), chosen_ids, 0)
     counter = jnp.select((attack & (chosen_ids == 68), attack & (chosen_ids == 243)),
                          (MoveType.PHYSICAL, MoveType.SPECIAL), default=-1).astype(jnp.int32)
-    battle = current.battle.replace(volatile_status=v.replace(
+    v = battle.volatile_status
+    battle = battle.replace(volatile_status=v.replace(
         queued_move=v.queued_move.replace(
             queued_priority=priorities[:, None],
             queued_priority_valid=has_move[:, None],
@@ -137,6 +148,7 @@ def _execute_queued_action(current):
     """Execute one actor, reveal spent/called moves and record any pivot request."""
     request = current.battle.instruct_request
     instructed = request.player >= 0
+    dancing = instructed & request.dancer
     queued = current.order[jnp.minimum(current.cursor, 1)]
     player = jnp.where(instructed, request.player, queued)
     chosen = current.pending_actions[player]
@@ -160,6 +172,10 @@ def _execute_queued_action(current):
     continuation_id = _continuation_id(volatile)[:, 0]
     pending = later & ((other_action == ActionType.ATTACK) | ((other_action == ActionType.CONTINUED) &
         (continuation_id[other] != 0)))
+    own_action = current.pending_actions.move_type[player]
+    own_pending = (instructed & (current.cursor < 2) & (queued == player) &
+                   ((own_action == ActionType.ATTACK) |
+                    ((own_action == ActionType.CONTINUED) & (continuation_id[player] != 0))))
     other_index = current.pending_actions.index[other]
     charged_index = continuation_slot(current.battle, other, continuation_id[other])
     other_index = jnp.where(other_action == ActionType.CONTINUED, charged_index, jnp.clip(other_index, 0, 3))
@@ -169,7 +185,9 @@ def _execute_queued_action(current):
     battle_with_context = current.battle.replace(instruct_request=InstructRequest(), volatile_status=volatile.replace(
         queued_move=volatile.queued_move.replace(
             last_action=volatile.queued_move.last_action.at[player, 0].set(~will_act),
-            pending_move=volatile.queued_move.pending_move.at[:, 0].set(False).at[other, 0].set(pending),
+            external_execution=volatile.queued_move.external_execution.at[:, 0].set(False).at[player, 0].set(instructed),
+            dancer_execution=volatile.queued_move.dancer_execution.at[:, 0].set(False).at[player, 0].set(dancing),
+            pending_move=volatile.queued_move.pending_move.at[:, 0].set(False).at[other, 0].set(pending).at[player, 0].set(own_pending),
             pending_move_type=volatile.queued_move.pending_move_type.at[other, 0].set(category),
             pending_actor_slot=volatile.queued_move.pending_actor_slot.at[other, 0].set(current.queued_actor_slot[other]))))
     bound_slot = jnp.where(instructed, request.slot, current.queued_actor_slot[player])
@@ -177,18 +195,73 @@ def _execute_queued_action(current):
     # Gravity can cancel a previously committed airborne release.
     can_act &= ((chosen.move_type != ActionType.CONTINUED) | (continuation_id[player] != 0) |
                 volatile.continuation.recharging[player, 0])
+    # Install the copied payload into an action-local slot. The original slot
+    # is restored after dispatch, including when the copied move is interrupted.
+    original = battle_with_context.active_moves(player, chosen.index)
+    copied = _unpack_bank(battle_with_context.last_executed_move, original)
+    moves = jax.tree.map(partial(_dance_move_slot, player=player, slot=bound_slot,
+                                 index=chosen.index, enabled=dancing),
+                         battle_with_context.team.moves, copied)
+    v = battle_with_context.volatile_status
+    called = v.called_move
+    called = called.replace(
+        called_move_id=called.called_move_id.at[player, 0].set(jnp.where(
+            dancing, copied.identifier[0], called.called_move_id[player, 0])),
+        temporary_slot=called.temporary_slot.at[player, 0].set(jnp.where(
+            dancing, chosen.index, called.temporary_slot[player, 0])),
+        caller_id=called.caller_id.at[player, 0].set(jnp.where(
+            dancing, original.identifier[0], called.caller_id[player, 0])),
+        caller_pp=called.caller_pp.at[player, 0].set(jnp.where(
+            dancing, original.current_pp[0], called.caller_pp[player, 0])),
+        caller_max_pp=called.caller_max_pp.at[player, 0].set(jnp.where(
+            dancing, original.max_pp[0], called.caller_max_pp[player, 0])),
+        caller_implemented=called.caller_implemented.at[player, 0].set(jnp.where(
+            dancing, original.implemented[0], called.caller_implemented[player, 0])))
+    battle_with_context = battle_with_context.replace(team=battle_with_context.team.replace(moves=moves),
+                                                       volatile_status=v.replace(called_move=called))
+    battle_with_context = remember_ability(battle_with_context, player, AbilityEnum.DANCER, dancing & can_act)
+    battle_with_context = emit(battle_with_context, EventKind.ABILITY, player,
+                               detail=AbilityEnum.DANCER, enabled=dancing & can_act)
     key, battle = lax.cond(can_act,
         partial(_dispatch_queued_action, chosen=chosen, player=player),
         _keep_key_state, current.key, battle_with_context)
+    called = battle.volatile_status.called_move
+    original = original.replace(current_pp=jnp.where(
+        dancing, called.caller_pp[player, 0], original.current_pp))
+    moves = jax.tree.map(partial(_dance_move_slot, player=player, slot=bound_slot,
+                                 index=chosen.index, enabled=dancing), battle.team.moves, original)
+    called = called.replace(
+        called_move_id=called.called_move_id.at[player, 0].set(jnp.where(
+            dancing, 0, called.called_move_id[player, 0])),
+        temporary_slot=called.temporary_slot.at[player, 0].set(jnp.where(
+            dancing, -1, called.temporary_slot[player, 0])))
+    battle = battle.replace(team=battle.team.replace(moves=moves),
+                            volatile_status=battle.volatile_status.replace(called_move=called))
     v = battle.volatile_status
     completed = can_act & ((chosen.move_type == ActionType.ATTACK) | (continuation_id[player] != 0))
     succeeded = completed & (v.move_history.move_result[player, 0] == MoveResult.SUCCEEDED) & (
         battle.hit_results[0].outcome != HitOutcome.PROTECTED)
     move_id = jnp.where(v.called_move.called_move_id[player, 0] != 0,
                         v.called_move.called_move_id[player, 0], v.move_history.last_move_id[player, 0])
+    executed = _unpack_bank(battle.last_executed_move, original)
+    move_id = jnp.where(dancing, executed.identifier[0], move_id)
+    dancer = 1 - player
+    dance = (succeeded & ~dancing & ((executed.move_flags[0] & MoveFlags.DANCE) != 0) &
+             (battle.ability[dancer, 0] == AbilityEnum.DANCER) &
+             (battle.active_field('current_hp', dancer)[0] > 0) &
+             (battle.volatile_status.continuation.semi_invulnerability[dancer, 0] == 0) &
+             (battle.instruct_request.player < 0) & (battle.winner < 0))
+    followup = battle.instruct_request
+    followup = followup.replace(player=jnp.where(dance, dancer, followup.player),
+        slot=jnp.where(dance, battle.active_index[dancer, 0], followup.slot),
+        move_index=jnp.where(dance, 0, followup.move_index),
+        dancer=jnp.where(dance, True, followup.dancer))
     battle = battle.replace(volatile_status=v.replace(queued_move=v.queued_move.replace(
         preparation=v.queued_move.preparation.at[player, 0].set(0),
+        external_execution=v.queued_move.external_execution.at[player, 0].set(False),
+        dancer_execution=v.queued_move.dancer_execution.at[player, 0].set(False),
         focus_lost=v.queued_move.focus_lost.at[player, 0].set(False))),
+        instruct_request=followup,
         damage_history=battle.damage_history.replace(last_successful_move_this_turn=jnp.where(
             succeeded, move_id, battle.damage_history.last_successful_move_this_turn)))
 
@@ -198,12 +271,19 @@ def _execute_queued_action(current):
     slot = current.battle.active_index[player, 0]
     spent = battle.team.moves.current_pp[player, slot, :, 0] < current.battle.team.moves.current_pp[player, slot, :, 0]
     called_id = battle.volatile_status.called_move.called_move_id[player, 0]
-    called = (called_id != 0) & (battle.team.moves.identifier[player, slot, :, 0] == called_id)
-    known = current.revealed_moves.at[player, slot].set(current.revealed_moves[player, slot] | spent | called)
     ids = battle.team.moves.identifier[player, slot, :, 0]
+    called = (called_id != 0) & (ids == called_id)
+    # An announced move stays public even when Leppa immediately restores its PP.
+    events = battle.events
+    new_move = (events.valid & (jnp.arange(events.valid.size) >= current.battle.events.count) &
+                (events.kind == EventKind.MOVE) & (events.source == player) & (events.slot == slot))
+    announced = (~dancing & (ids > 0) & (battle.used_move_ids[player, slot] == ids) &
+                 jnp.any(new_move[:, None] & (events.detail[:, None] == ids), axis=0))
+    revealed = spent | called | announced
+    known = current.revealed_moves.at[player, slot].set(current.revealed_moves[player, slot] | revealed)
     disguised = (battle.illusion_slot[player] >= 0) & (battle.active_index[player, 0] == slot)
     copied = battle.volatile_status.properties.copied_slots[player]
-    battle = record_public_moves(battle, player, slot, ids, (spent | called) & ~copied, disguised)
+    battle = record_public_moves(battle, player, slot, ids, revealed & ~copied, disguised)
     has_bench = jnp.any(current.selected & (battle.team.current_hp[..., 0] > 0) &
                        (jnp.arange(6) != battle.active_index), axis=1)
     pivot = (battle.winner < 0) & battle.switch_requested & (battle.active_field('current_hp')[:, 0] > 0) & has_bench
@@ -214,6 +294,12 @@ def _execute_queued_action(current):
     return current.replace(key=key, battle=battle, revealed_moves=known, cursor=current.cursor + ~instructed,
         phase=jnp.where(jnp.any(revival), Phase.REVIVAL, jnp.where(jnp.any(pivot), Phase.REPLACEMENT, Phase.TURN)),
         acting_player_mask=requested)
+
+
+def _dance_move_slot(bank, move, *, player, slot, index, enabled):
+    """Replace one move leaf only while an external dance is executing."""
+    existing = bank[player, slot, index]
+    return bank.at[player, slot, index].set(jnp.where(enabled, move, existing))
 
 
 def _keep_episode(c):
@@ -271,6 +357,12 @@ def replace_player(player, carry):
     key, battle = lax.switch(branch, (_skip_replacement, _execute_replacement, _revive_party_member),
                              current.key, current.battle, player, actions.index[player])
 
+    # A replacement requested after residuals joins before the next turn.
+    # Showdown advances activeTurns before that turn's move choices.
+    v = battle.volatile_status
+    entry = jnp.where((branch == 1) & ~current.field_pending,
+                      battle.turn_number - 1, v.entry_turn[player, 0])
+    battle = battle.replace(volatile_status=v.replace(entry_turn=v.entry_turn.at[player, 0].set(entry)))
     battle = refresh_paradox(battle)
     battle = capture_conditions_from_values(condition_values(current.battle), battle)
     return current.replace(key=key, battle=battle), actions
@@ -297,8 +389,9 @@ def advance_turn(state, actions):
 
     resolve = _resolve_queued_action
 
-    # Each of the two ordinary choices may enqueue one nonrecursive Instruct.
-    state = lax.fori_loop(0, 4, resolve, state)
+    # Each ordinary action can enqueue an immediate Instruct or Dancer
+    # execution, and an instructed dance can in turn trigger Dancer.
+    state = lax.fori_loop(0, 6, resolve, state)
     finish = _finish_turn
     state = lax.cond((state.cursor == 2) & (state.battle.instruct_request.player < 0) &
                      (state.battle.winner < 0) & ~jnp.any(state.acting_player_mask) & ~finished_replacement,

@@ -8,12 +8,14 @@ their owning submodules; the package initializer does not load effect handlers.
 | `side.state` | Immutable state types, factories, active gathers and read-only views |
 | `side.queries` | Grounding, immunities, effective weather, item eligibility and stat modifiers |
 | `side.updates` | Leaf writes, stage writes and volatile resets without reactive callbacks |
-| `side.stat_effects` | Stage-change eligibility, move-scoped protections, and Defiant/Competitive reactions |
+| `side.stat_effects` | Stage-change eligibility, move-scoped protections, Mirror Armor, and Defiant/Competitive reactions |
 | `side.status_effects` | Status/confusion attempts, random counters, source-bound ability reactions and item timing |
-| `side.hp_effects` | Damage/healing, protections, HP reactions and faint recording |
-| `side.faint_effects` | Faint records, direct faints and deferred Destiny Bond resolution |
+| `side.hp_effects` | Damage/healing, direct HP costs, Magic Guard eligibility, HP reactions and faint recording |
+| `side.faint_effects` | Faint records, direct faints, faint ability reactions and deferred Destiny Bond resolution |
 | `side.field_conditions` | Weather, terrain, and shared Toxic Spikes writes |
-| `side.item_effects` | Item mutation and update hooks built on basic state writes |
+| `side.item_effects` | Item mutation, update hooks, temporary-slot PP restoration and berry ability residuals |
+| `side.electric_charge` | Electric charge application and charge consumption |
+| `side.infatuation` | Source-linked Attract and Cute Charm eligibility and lifecycle |
 | `side.property_effects` | Effective ability, type and moveset changes |
 | `side.form_effects` | Form changes and restoration |
 | `side.residual_conditions` | Persistent and delayed effects processed at turn boundaries |

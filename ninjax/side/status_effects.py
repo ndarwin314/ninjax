@@ -107,23 +107,28 @@ def _unchanged_status(key, old_status, old_sleep, status):
 
 
 def status_blocked(state, player, status, *, target_ability=None, source=None, cause=None):
-    """Share the major-status gate between move outcomes and status writes."""
+    """Share the major-status gate, including optional Sleep Clause."""
     ability = state.ability[player] if target_ability is None else target_ability
     corrosion = False
     flower_veil = False
+    allied = False if source is None else source == player
     if source is not None:
         valid_source = (source >= 0) & (source < 2)
         corrosion = valid_source & (state.ability[jnp.clip(source, 0, 1), 0] == AbilityEnum.CORROSION)
         flower_veil = valid_source & (source != player) & flower_veil_protects(
             ability, state.effective_types(player, include_added=True))
+    sleeping = (state.team.status[player, :, 0] == Status.SLEEP)
+    living = (state.team.current_hp[player, :, 0] > 0) & state.roster[player]
+    clause = state.sleep_clause & (status == Status.SLEEP) & ~jnp.asarray(allied) & jnp.any(
+        sleeping & living & ~state.sleep_from_self[player])
     return ((state.active_field('status', player) != Status.NONE) |
             (state.active_field('current_hp', player) <= 0) |
             (status == Status.NONE) | safeguard_blocks(state, player, source=source, cause=cause) | flower_veil |
-            state.is_status_immune(player, status, ability=ability, ignore_poison_typing=corrosion))
+            clause | state.is_status_immune(player, status, ability=ability, ignore_poison_typing=corrosion))
 
 
 def _write_status(key, state, side_idx, status, *, target_ability=None, source=None, cause=None):
-    """Write one eligible status without running item or ability reactions."""
+    """Write one eligible status and its sleep provenance before reactions."""
     old_status = state.active_field('status', side_idx)
     old_sleep = state.active_field('sleep_counter', side_idx)
     blocked = status_blocked(state, side_idx, status, target_ability=target_ability, source=source, cause=cause)[0]
@@ -134,6 +139,12 @@ def _write_status(key, state, side_idx, status, *, target_ability=None, source=N
         _apply_status_fields,
         key, old_status, old_sleep, status)
     state = update_active_fields(state, side_idx, status=new_status, sleep_counter=new_sleep)
+    slot = state.active_index[side_idx, 0]
+    allied = False if source is None else source == side_idx
+    self_sleep = state.sleep_clause & allied & (new_status[0] == Status.SLEEP)
+    provenance = state.sleep_from_self
+    state = state.replace(sleep_from_self=provenance.at[side_idx, slot].set(
+        jnp.where(blocked, provenance[side_idx, slot], self_sleep)))
     return key, state, ~blocked
 
 

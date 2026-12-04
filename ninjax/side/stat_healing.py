@@ -9,7 +9,7 @@ from ninjax.enums.abilities import AbilityEnum
 from ninjax.enums.field import WeatherEnum
 from ninjax.enums.pokemon import StatEnum
 from ninjax.records.hits import HitOutcome, record_hit
-from ninjax.side.hp_effects import take_damage_value
+from ninjax.side.hp_effects import pay_hp_cost, take_damage_value
 from ninjax.side.queries import ability_against_move, effective_weather
 from ninjax.side.residual_conditions import root_healing
 from ninjax.side.stat_effects import stat_changes
@@ -27,7 +27,7 @@ def _fail(state, *, player):
 
 def _belly_drum_apply(state, *, player, cost):
     """Pay the direct HP cost before the twelve-stage boost."""
-    state = take_damage_value(state, player, jnp.reshape(cost, (1,)), False)
+    state = pay_hp_cost(state, player, jnp.reshape(cost, (1,)))
     return stat_changes(state, player, jnp.array([StatEnum.ATTACK]), jnp.array([12]))
 
 
@@ -115,7 +115,7 @@ def _strength_sap_apply(state, *, player, target, amount, ability):
     """Apply the opposing Attack drop and the user's recovery."""
     before = state.boosts.normal_boosts[target, StatEnum.ATTACK]
     state = stat_changes(state, target, jnp.array([StatEnum.ATTACK]), jnp.array([-1]), True,
-                         target_ability=ability)
+                         target_ability=ability, source=player)
     old_hp = state.active_field('current_hp', player)[0]
     amount = root_healing(state, player, amount)
     ooze = state.ability[target, 0] == AbilityEnum.LIQUID_OOZE

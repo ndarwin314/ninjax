@@ -19,12 +19,21 @@ After move and switch actions, `battle.actions` resolves pending faints and
 runs the represented ability cures. Move and entry item updates run first,
 so an eligible berry or Mental Herb can consume before an ability cures the
 same condition. Cure checks read the holder's effective ability after the move.
+Instruct and Dancer share the scheduler's immediate-action path. An external
+dance binds the actor's party slot, runs move execution without PP payment,
+and returns to the original action queue. Source-linked infatuation clears
+when the source leaves the active position or faints.
+
+The scheduler resolves Custap Berry at queue construction. Fractional
+priority breaks ties within the integer priority bracket before Speed.
+Ordering reads the Speed effects of any item consumption, including Unburden.
+The queue retains that order while the turn pauses for a replacement.
 
 `battle.field.step_field` resolves Future Sight and Doom Desire early in the
 residual phase, using the current occupant and the original caster's party
 slot. Later phases cover side-condition updates, status cures, weather,
 terrain and status HP effects,
-Leftovers, Moody, Speed Boost, status orbs, item updates, Perish Song, timer
+Leftovers, Moody, Speed Boost, Harvest, Cud Chew, status orbs, item updates, Perish Song, timer
 updates and deferred faint resolution. The remaining residual-order checks are
 tracked in [Tasks](../tasks.md).
 

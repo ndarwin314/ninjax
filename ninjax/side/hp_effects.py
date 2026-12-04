@@ -53,20 +53,44 @@ def _indirect_cause(state):
     return jnp.where(state.event_context.cause == Cause.MOVE, Cause.INDIRECT, state.event_context.cause)
 
 
+def indirect_damage_allowed(state, player):
+    """Read Magic Guard for damage effects that can be prevented."""
+    return state.ability[player, 0] != AbilityEnum.MAGIC_GUARD
+
+
 @jax.jit
 def apply_indirect_hp_change(state, player, damage, source=-1):
-    """Apply an indirect HP change unless Heal Block prevents recovery."""
-    blocked = (jnp.asarray(damage).reshape(()) < 0) & (state.volatile_status.restrictions.heal_block_turns[player, 0] > 0)
+    """Apply indirect damage or recovery subject to their separate protections."""
+    amount = jnp.asarray(damage).reshape(())
+    blocked = ((amount < 0) & (state.volatile_status.restrictions.heal_block_turns[player, 0] > 0)) | (
+        (amount > 0) & ~indirect_damage_allowed(state, player))
     return jax.lax.cond(blocked, _keep_hp_state, _commit_indirect_hp_change, state, player, damage, source)
 
 
+def pay_hp_cost(state, player, damage, source=-1):
+    """Pay an explicit HP cost or direct recoil regardless of Magic Guard."""
+    return _commit_indirect_hp_change(state, player, damage, source, run_damage=False)
+
+
+def _record_gluttony_damage(state, player, damage_event):
+    """Restore Gluttony's threshold after a damage event ends the Gas delay."""
+    v = state.volatile_status
+    ability = v.ability_state
+    reset = damage_event & (state.ability[player, 0] == AbilityEnum.GLUTTONY)
+    return state.replace(volatile_status=v.replace(ability_state=ability.replace(
+        gluttony_gas_ended=ability.gluttony_gas_ended.at[player, 0].set(
+            ability.gluttony_gas_ended[player, 0] & ~reset))))
+
+
 @jax.jit
-def _commit_indirect_hp_change(state, player, damage, source=-1):
+def _commit_indirect_hp_change(state, player, damage, source=-1, run_damage=True):
     """Commit an allowed indirect HP change with item and faint reactions."""
     _, old_hp, max_hp = _active_hp_fields(state, player)
     # HP changes truncate fractional damage toward zero before clamping.
     damage = jnp.asarray(damage, dtype=old_hp.dtype)
     new_hp = jax.lax.clamp(0, old_hp - damage, max_hp.reshape(()))
+    damage_event = jnp.asarray(run_damage) & (damage.reshape(()) > 0) & (old_hp[0] > 0)
+    state = _record_gluttony_damage(state, player, damage_event)
     state = commit_hp_change(state, player, old_hp, new_hp, max_hp, source, _indirect_cause(state))
     return after_hp_change(state, player)
 
@@ -77,6 +101,7 @@ def _apply_attack_hp_change(state, player, damage, attack, source, ability, acti
     slot, old_hp, max_hp = _active_hp_fields(state, player)
     item = state.team.item[player, slot]
     full = old_hp == max_hp
+    damage = jnp.where(jnp.logical_not(attack) & (damage > 0) & ~indirect_damage_allowed(state, player), 0, damage)
     # Damage modifiers, including Multiscale, are resolved before HP commits.
     new_hp = jax.lax.clamp(0, old_hp - damage, max_hp.reshape(()))
     lethal = attack & (old_hp > 0) & (damage > 0) & (new_hp == 0)
@@ -89,6 +114,11 @@ def _apply_attack_hp_change(state, player, damage, attack, source, ability, acti
     sash = protected_ko & sash_active & ~sturdy
     new_hp = jnp.maximum(new_hp, (endured | sturdy | sash).astype(new_hp.dtype))
     state = consume(state, player, sash)
+    amount = jnp.asarray(damage).reshape(())
+    # A real attack's zero-loss hit still dispatches the Damage event.
+    damage_event = (old_hp[0] > 0) & ((jnp.asarray(attack) & (amount >= 0)) |
+                                     (~jnp.asarray(attack) & (amount > 0)))
+    state = _record_gluttony_damage(state, player, damage_event)
     state = commit_hp_change(state, player, old_hp, new_hp, max_hp, source,
                              jnp.where(attack, Cause.MOVE, _indirect_cause(state)), attack, source_slot)
     return jax.lax.cond(activate_items, after_hp_change, _keep_hp_state, state, player)
@@ -122,7 +152,8 @@ def take_damage_percent(state: BattleState, defender_idx, percent: chex.Array, c
         fractions = jnp.broadcast_to(percent, (2, 1))
         return jax.lax.fori_loop(0, 2,
             partial(_damage_fraction_for_player, fractions=fractions), state)
-    healing = jnp.asarray(percent).reshape(()) < 0
-    heal_blocked = healing & (state.volatile_status.restrictions.heal_block_turns[defender_idx, 0] > 0)
-    return jax.lax.cond(heal_blocked, _keep_hp_state, _apply_percent_hp_change,
+    fraction = jnp.asarray(percent).reshape(())
+    blocked = ((fraction < 0) & (state.volatile_status.restrictions.heal_block_turns[defender_idx, 0] > 0)) | (
+        (fraction > 0) & ~indirect_damage_allowed(state, defender_idx))
+    return jax.lax.cond(blocked, _keep_hp_state, _apply_percent_hp_change,
                         state, defender_idx, percent)

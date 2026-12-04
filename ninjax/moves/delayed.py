@@ -5,13 +5,13 @@ import jax
 import jax.numpy as jnp
 from jax import random
 
-from ninjax.calculations.damage import compute_base_damage, compute_base_power, compute_damage_multipliers, hit_type_effectiveness
-from ninjax.calculations.modifiers import CRIT_STAGES
+from ninjax.calculations.damage import compute_base_damage, compute_base_power, compute_damage_multipliers, critical_hit_chance, hit_type_effectiveness
 from ninjax.calculations.stats import StatBoosts, boosted_stats_helper
 from ninjax.enums.abilities import AbilityEnum
 from ninjax.enums.items import ItemEnum
 from ninjax.enums.moves import MoveType
 from ninjax.enums.pokemon import StatEnum, Type
+from ninjax.moves.finalization import after_move_finished
 from ninjax.moves.model import Move
 from ninjax.moves.properties import move_accuracy_from_fields, substitute_intercepts
 from ninjax.records.events import Cause, EventKind, emit
@@ -67,8 +67,9 @@ def _substitute_hit(state, target, amount):
 
 def _target_hit(state, target, amount, source, slot, ability):
     """Commit direct attack damage attributed to the original caster's slot."""
+    deferred = (ability[0] == AbilityEnum.BERSERK) | (ability[0] == AbilityEnum.ANGER_SHELL)
     return take_damage_value(state, target, amount, True, source=source,
-                             attack_defender_ability=ability, source_slot=slot)
+                             attack_defender_ability=ability, source_slot=slot, activate_items=~deferred)
 
 
 def _choose_source_leaf(active, live, original):
@@ -102,12 +103,12 @@ def _impact(key, state, target, source_slot, identifier):
     accuracy = move_accuracy_from_fields(move, ability, opposing_ability, item,
         state.weather.weather, state.ability, state.active_field('current_hp'),
         jnp.where(active, state.boosts.acc_boosts[source, 0], 0), state.boosts.acc_boosts[target, 1],
-        state.volatile_status.confusion_turns[target], gravity_active=state.gravity_duration > 0)
+        state.volatile_status.confusion_turns[target], gravity_active=state.gravity_duration > 0,
+        lock_on=state.volatile_status.glaive_rush[target, 0])
     missed = random.uniform(accuracy_key) >= accuracy[0]
     focus = jnp.where(active, state.volatile_status.focus_energy[source, 0], False)
-    crit_stage = jnp.minimum(3, 2 * focus.astype(jnp.int32) +
-                            (ability[0] == AbilityEnum.SUPER_LUCK).astype(jnp.int32))
-    crit = (random.uniform(crit_key) < CRIT_STAGES[crit_stage]) & (opposing_ability[0] != AbilityEnum.BATTLE_ARMOR)
+    chance = critical_hit_chance(move, ability, item, focus, defender.is_poisoned)
+    crit = (random.uniform(crit_key) < chance[0]) & (opposing_ability[0] != AbilityEnum.BATTLE_ARMOR)
     attacker_raw = jnp.where(active, state.active_stats(source), attacker.stat_table.stats)
     defender_raw = state.active_stats(target)
     wonder = state.wonder_room_duration > 0
@@ -121,18 +122,23 @@ def _impact(key, state, target, source_slot, identifier):
     raw, effectiveness = hit_type_effectiveness(move.type, defender.type_list, opposing_ability,
                                                 gravity, move.effectiveness_rule)
     power = compute_base_power(attacker, defender, move, state.terrain, weather,
-                               state.gravity_duration > 0, raw_effectiveness=raw)
+                               state.gravity_duration > 0, raw_effectiveness=raw,
+                               analytic_boost=True, electric_charge=active & state.volatile_status.electric_charge[source, 0],
+                               supreme_overlord_fallen=state.volatile_status.ability_state.supreme_overlord_fallen[source, 0])
     offense = stat_modifier_from_fields(move.offensive_stat, item[0], ability[0], attacker.species[0],
-        attacker.type_list, attacker.status[0], weather, state.terrain.terrain, -1, 0)
+        attacker.type_list, attacker.status[0], weather, state.terrain.terrain, -1, 0,
+        jnp.where(active, state.volatile_status.ability_state.slow_start_turns[source, 0], 0))
     defense = stat_modifier(state, target, move.defensive_stat, weather, ability=opposing_ability[0])
     base = compute_base_damage(ability, opposing_ability, attacker.hp_percent, attacker.level,
         attack_stats, defense_stats, move, power, attacker.status, defender.status,
-        offensive_modifier=offense, defensive_modifier=defense)
+        offensive_modifier=offense, defensive_modifier=defense,
+        stakeout_boost=state.volatile_status.entry_turn[target, 0] == state.turn_number)
     screen = (state.side_conditions.light_screen[target, 0] > 0) | (state.side_conditions.aurora_veil[target, 0] > 0)
     stab_types = jnp.where(active, state.effective_types(source, ignore_tera=True), original.type_list)
     damage = compute_damage_multipliers(attacker, defender, weather, move, base, crit,
         random.randint(damage_key, (), 85, 101) / 100, state.gravity_duration > 0,
-        effectiveness=effectiveness, screen=screen, stab_types=stab_types)
+        effectiveness=effectiveness, screen=screen, stab_types=stab_types,
+        glaive_rush=state.volatile_status.glaive_rush[target, 0])
     outcome = jnp.where(immune, HitOutcome.IMMUNE, jnp.where(missed, HitOutcome.MISS, HitOutcome.HIT))
     state = record_hit(state, 0, target, outcome)
     state = emit(state, EventKind.IMMUNE, target, detail=identifier, enabled=immune)
@@ -176,6 +182,7 @@ def _apply_hit(state, *, target, source, slot, ability, intercepted, damage, mov
         reached & living & (ability[0] == AbilityEnum.STAMINA), StatEnum.DEFENSE, 1)
     state = set_terrain(state,
         jnp.where(reached & (ability[0] == AbilityEnum.SEED_SOWER), TerrainEnum.GRASSY, TerrainEnum.NONE), 5)
+    state = after_move_finished(state, target, source, move, damage=jnp.where(intercepted, 0, loss))
     # The source's Life Orb event can only run while that same Pokémon is active.
     orb = active & (state.effective_item(source)[0] == ItemEnum.LIFE_ORB) & (
         state.ability[source, 0] != AbilityEnum.MAGIC_GUARD)

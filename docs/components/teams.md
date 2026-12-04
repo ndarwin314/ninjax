@@ -19,11 +19,16 @@ engine vocabulary when using catalogue mechanics.
   `load_sets` and builds banks with `make_sandbox_pool`, `make_ability_pool`, or
   `make_item_pool`. The pool builders retain an omissions report. The sandbox
   uses neutral abilities and items, and the other pools enable supported
-  mechanics by name.
+  mechanics by name. Both loaders accept one to four moves per Pokémon. Empty
+  move slots have zero PP, so a Random Battle Ditto can bring only Transform.
 - `sample_teams(key, pool)` returns the team PyTree and selected set indices.
   Each side samples six distinct entries. The two sides may sample the same
   entry. Callers supply the key and manage independent samples.
 
 Team projection and omissions measure available engine features. The loaders
-do not validate team legality. See the [curated team example](../../README.md#curated-random-teams)
+resolve names listed as cosmetic forms in the bundled Dex to their base species'
+battle attributes. Their projected species and form IDs match the base species.
+Showdown exports may include `Shiny: Yes` or `Shiny: No`, which has no battle
+effect. Exports may also use nickname and species headers such as
+`Florges (Florges-Blue) (F)`. The loaders do not validate team legality. See the [curated team example](../../README.md#curated-random-teams)
 and [coverage report](../mechanics/gen9-random-coverage.json).

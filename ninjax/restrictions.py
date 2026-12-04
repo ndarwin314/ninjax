@@ -124,6 +124,33 @@ def apply_restriction(state, attacker, move):
     return attempt_restriction(state, attacker, move)[0]
 
 
+def apply_disable(state, target, *, ability, enabled=True, executing=False, allow_missing=False):
+    """Disable the target's last move and report whether the condition started.
+
+    An ordinary currently executing move shortens Disable's initial duration.
+    Ability-triggered Disable accepts a last move absent from the current
+    move slots, as the reference only rejects an existing slot with zero PP.
+    """
+    v = state.volatile_status
+    last = v.move_history.last_move_id[target, 0]
+    ids = state.active_move_field('identifier', target)[:, 0]
+    pp = state.active_move_field('current_pp', target)[:, 0]
+    matches = ids == last
+    usable = jnp.any(matches & (pp > 0)) | (allow_missing & ~jnp.any(matches))
+    applied = (enabled & usable & (last != 0) & (v.restrictions.disable_turns[target, 0] == 0) &
+               (ability != A.AROMA_VEIL) & (state.active_field('current_hp', target)[0] > 0))
+    pending = v.queued_move.pending_move[target, 0] | executing
+    duration = DISABLE_TURNS + (~pending).astype(jnp.int32)
+    restrictions = v.restrictions.replace(
+        disabled_move_id=v.restrictions.disabled_move_id.at[target, 0].set(
+            jnp.where(applied, last, v.restrictions.disabled_move_id[target, 0])),
+        disable_turns=v.restrictions.disable_turns.at[target, 0].set(
+            jnp.where(applied, duration, v.restrictions.disable_turns[target, 0])))
+    state = state.replace(volatile_status=v.replace(restrictions=restrictions))
+    state = emit(state, EventKind.CONDITION, target, detail=50, after=1, enabled=applied)
+    return mental_herb(state, target, applied), applied
+
+
 def attempt_restriction(state, attacker, move):
     """Apply a timed move restriction and report whether its application failed."""
     target = 1-attacker
@@ -138,26 +165,24 @@ def attempt_restriction(state, attacker, move):
     encore_ok = eligible & state.active_move_field('encore_eligible', target)[selected, 0]
     ability = ability_against_move(state, target, move)[0]
     protected = (ability == A.AROMA_VEIL) | ((ident == 269) & (ability == A.OBLIVIOUS))
-    disable = (ident == 50) & eligible & (last != 0) & (v.restrictions.disable_turns[target, 0] == 0) & ~protected
+    state, disable = apply_disable(state, target, ability=ability, enabled=ident == 50)
+    v = state.volatile_status
     encore = (ident == 227) & encore_ok & (last != 0) & (v.restrictions.encore_turns[target, 0] == 0) & ~protected
     taunt = (ident == 269) & (v.restrictions.taunt_turns[target, 0] == 0) & ~protected
     pending = v.queued_move.pending_move[target, 0]
     # Showdown's residual countdown depends on whether the target can still act.
-    disable_duration = DISABLE_TURNS + (~pending).astype(jnp.int32)
     encore_duration = ENCORE_TURNS + (~pending).astype(jnp.int32)
     taunt_duration = TAUNT_TURNS + (~pending & (v.entry_turn[target, 0] < state.turn_number)).astype(jnp.int32)
     v = v.replace(
         restrictions=v.restrictions.replace(
-            disabled_move_id=v.restrictions.disabled_move_id.at[target, 0].set(jnp.where(disable, last, v.restrictions.disabled_move_id[target, 0])),
-            disable_turns=v.restrictions.disable_turns.at[target, 0].set(jnp.where(disable, disable_duration, v.restrictions.disable_turns[target, 0])),
             encore_move_id=v.restrictions.encore_move_id.at[target, 0].set(jnp.where(encore, last, v.restrictions.encore_move_id[target, 0])),
             encore_turns=v.restrictions.encore_turns.at[target, 0].set(jnp.where(encore, encore_duration, v.restrictions.encore_turns[target, 0])),
             taunt_turns=v.restrictions.taunt_turns.at[target, 0].set(jnp.where(taunt, taunt_duration, v.restrictions.taunt_turns[target, 0]))))
     state = state.replace(volatile_status=v)
     applied = disable | encore | taunt
     failed = ((ident == 50) | (ident == 227) | (ident == 269)) & ~applied
-    state = emit(state, EventKind.CONDITION, target, detail=ident, after=1, enabled=applied)
-    return mental_herb(state, target, applied), failed
+    state = emit(state, EventKind.CONDITION, target, detail=ident, after=1, enabled=encore | taunt)
+    return mental_herb(state, target, encore | taunt), failed
 
 
 def apply_persistent_restriction(state, attacker, move):

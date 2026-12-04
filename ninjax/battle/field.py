@@ -21,7 +21,7 @@ from ninjax.moves.delayed import resolve_delayed_attacks
 from ninjax.restrictions import tick_hit_restrictions
 from ninjax.side.faint_effects import direct_faint, resolve_faints
 from ninjax.side.form_effects import reactive_form_update
-from ninjax.side.item_effects import refresh_paradox, update_items
+from ninjax.side.item_effects import refresh_paradox, run_berry_abilities, update_items
 from ninjax.side.property_effects import toggle_hunger_form
 from ninjax.side.residual_conditions import tick_syrup_bomb, tick_yawn
 from ninjax.side.state import BattleState
@@ -66,6 +66,7 @@ def _late_residuals(key, state, order):
     """Run order-28 abilities, followed by status orbs and item updates."""
     key, state = step_moody(key, state, order)
     key, state = residual_abilities(key, state, status_cures=False, order=order)
+    key, state = run_berry_abilities(key, state, order)
     state = run_hp_residuals(state, (ResidualHPPhase.BAD_DREAMS,), order)
     return lax.cond(state.winner < 0, _finish_residual_items,
                     _skip_ordered_group, key, state, order)
@@ -112,6 +113,7 @@ def step_field(
     wish_turns = jnp.maximum(wish.wish_turns - 1, 0)
     state = state.replace(
         turn_number=state.turn_number + 1,
+        berry_residual_passed=jnp.bool_(False),
         weather=Weather(new_weather, weather_duration),
         terrain=Terrain(new_terrain, terrain_duration),
         trick_room_duration=jnp.maximum(state.trick_room_duration - 1, 0),

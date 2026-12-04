@@ -92,10 +92,11 @@ class InformationMode(IntEnum):
 
 
 class BattleParams(struct.PyTreeNode):
-    """Turn limit, team-preview mode and opponent-information policy."""
+    """Turn limit, team preview, visibility, and optional Showdown Sleep Clause."""
     max_steps_in_episode: int = 100
     team_preview: bool = False
     information_mode: int = InformationMode.HIDDEN
+    sleep_clause: bool = False
 
 
 class Phase(IntEnum):

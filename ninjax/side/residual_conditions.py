@@ -10,7 +10,7 @@ from ninjax.enums.field import TerrainEnum
 from ninjax.enums.items import ItemEnum as I
 from ninjax.enums.pokemon import Status, StatEnum, Type
 from ninjax.records.events import Cause, EventKind, emit
-from ninjax.side.hp_effects import take_damage_value
+from ninjax.side.hp_effects import pay_hp_cost
 from ninjax.side.item_effects import held_item_active
 from ninjax.side.queries import ability_against_move, flower_veil_protects
 from ninjax.side.stat_effects import stat_changes
@@ -109,7 +109,7 @@ def _wish(state, player, move):
 def _curse_cost(state, player):
     """Pay Ghost Curse's direct HP cost, which can faint the user."""
     cost = jnp.maximum(1, state.active_stats(player)[0] // 2)
-    return take_damage_value(state, player, jnp.array([cost]), False, source=player)
+    return pay_hp_cost(state, player, jnp.array([cost]), source=player)
 
 
 def _curse(state, player, move):

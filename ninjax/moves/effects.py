@@ -12,19 +12,21 @@ from ninjax.calculations.modifiers import ROUGH_SKIN_DAMAGE
 from ninjax.enums.abilities import AbilityEnum, AbilityEnum as A
 from ninjax.enums.field import Terrain, TerrainEnum, TerrainEnum as T
 from ninjax.enums.items import ItemEnum
-from ninjax.enums.moves import MoveType, SecondaryEffectType
+from ninjax.enums.moves import MoveFlags, MoveType, SecondaryEffectType
 from ninjax.enums.pokemon import StatEnum, Status, Type
 from ninjax.knowledge import remember_ability, remember_item
 from ninjax.moves.model import Move, SECONDARY_SLOTS
 from ninjax.records.events import Cause, EventKind, emit
-from ninjax.restrictions import apply_hit_restriction
+from ninjax.restrictions import apply_disable, apply_hit_restriction
 from ninjax.side.field_conditions import add_toxic_spikes, set_terrain
+from ninjax.side.electric_charge import set_electric_charge
 from ninjax.side.hp_effects import apply_indirect_hp_change, take_damage_percent
+from ninjax.side.infatuation import apply_cute_charm
 from ninjax.side.item_effects import kings_rock_flinch
 from ninjax.side.queries import ability_against_move, contact_reactions_allowed, is_powder_immune_fields
 from ninjax.side.stat_effects import conditional_reduce_boosts, stat_changes
 from ninjax.side.state import BattleState
-from ninjax.side.status_effects import apply_confusion, set_status
+from ninjax.side.status_effects import apply_confusion, set_status, status_blocked
 from ninjax.side.residual_conditions import apply_residual_secondary, clear_leech_seed
 from ninjax.side.trapping import apply_linked_trap, clear_binding
 from ninjax.side.updates import add_boosts, clear_boosts, conditional_add_boosts
@@ -100,6 +102,39 @@ def _toxic_debris(state, attacker, move, ability):
     return state.replace(event_context=original_context)
 
 
+def _cursed_body(key, state, attacker, move):
+    """Attempt the defender's Disable on the attacker's recorded last move."""
+    defender = 1 - attacker
+    key, roll = random.split(key)
+    previous = state.event_context
+    state = state.replace(event_context=previous.replace(
+        source=jnp.asarray(defender, jnp.int32), cause=jnp.int32(Cause.OTHER), move_id=jnp.int32(0)))
+    executing = ~state.volatile_status.queued_move.external_execution[attacker, 0]
+    state, applied = apply_disable(state, attacker, ability=state.ability[attacker, 0],
+        enabled=random.uniform(roll) < .3, executing=executing, allow_missing=True)
+    state = remember_ability(state, defender, A.CURSED_BODY, applied)
+    return key, state.replace(event_context=previous)
+
+
+def _toxic_chain(key, state, attacker, move):
+    """Attempt Toxic Chain's badly poisoned status after a direct hit."""
+    defender = 1 - attacker
+    key, roll = random.split(key)
+    ability = ability_against_move(state, defender, move)
+    triggered = random.uniform(roll) < .3
+    successful = triggered & ~status_blocked(state, defender, Status.TOXIC,
+        target_ability=ability, source=attacker, cause=Cause.OTHER)[0]
+    state = remember_ability(state, attacker, A.TOXIC_CHAIN, successful)
+    status = jnp.where(triggered, Status.TOXIC, Status.NONE)
+    return set_status(key, state, defender, status, target_ability=ability,
+                      source=attacker, cause=Cause.OTHER)
+
+
+def _skip_hit_ability(key, state, attacker, move):
+    """Preserve a key when a hit ability does not have an eligible callback."""
+    return key, state
+
+
 def after_every_hit(
         key: chex.PRNGKey,
         state: BattleState,
@@ -119,12 +154,31 @@ def after_every_hit(
     attacker_item = state.active_field('item', attacker_idx)[0]
     # This callback also fires on a lethal hit or False Swipe at one HP.
     state = _toxic_debris(state, attacker_idx, move, defender_ability[0])
+    state = set_electric_charge(state, defender_idx,
+        enabled=defender_ability[0] == A.ELECTROMORPHOSIS, ability=A.ELECTROMORPHOSIS)
+    # OnDamagingHit resolves before the attacker's OnSourceDamagingHit.
+    # A fainted defender still gets Cursed Body for the hit that knocked it out.
+    cursed = ((defender_ability[0] == A.CURSED_BODY) &
+              (state.volatile_status.restrictions.disable_turns[attacker_idx, 0] == 0) &
+              (move.identifier[0] != 0) & (move.identifier[0] != 165) &
+              (move.identifier[0] != 248) & (move.identifier[0] != 353))
+    key, state = jax.lax.cond(cursed, _cursed_body, _skip_hit_ability,
+                              key, state, attacker_idx, move)
+    # Shield Dust blocks this ability's status even though it is not a move
+    # secondary. The recipient must survive to receive a major status.
+    toxic = ((attacker_ability[0] == A.TOXIC_CHAIN) &
+             (state.ability[defender_idx, 0] != A.SHIELD_DUST) &
+             (state.effective_item(defender_idx)[0] != ItemEnum.COVERT_CLOAK) &
+             (state.active_field('current_hp', defender_idx)[0] > 0))
+    key, state = jax.lax.cond(toxic, _toxic_chain, _skip_hit_ability,
+                              key, state, attacker_idx, move)
     #stamina
     is_stamina = (defender_ability == AbilityEnum.STAMINA) & defender_alive
     state = conditional_add_boosts(state, defender_idx, is_stamina, StatEnum.DEFENSE, 1)
     # cotton down
     is_cotton_down = (defender_ability == AbilityEnum.COTTON_DOWN)
-    state = conditional_reduce_boosts(state, 1 - defender_idx, is_cotton_down, StatEnum.SPEED, 1, True)
+    state = conditional_reduce_boosts(state, 1 - defender_idx, is_cotton_down, StatEnum.SPEED, 1, True,
+                                      source=defender_idx)
     # seed sower
     state = set_terrain(state, TerrainEnum.GRASSY * (defender_ability==AbilityEnum.SEED_SOWER), 5)
     # weak armor
@@ -233,18 +287,20 @@ def do_contact(key: chex.PRNGKey, state: BattleState, attacker_idx,
 
     # attacker triggers
     is_poison_touch = attacker_ability==AbilityEnum.POISON_TOUCH
-    is_toxic_chain = attacker_ability==AbilityEnum.TOXIC_CHAIN
     r = random.uniform(attack_key)
     triggered = jnp.less_equal(r, 0.3)
-    status = (is_poison_touch * (defender_ability != AbilityEnum.SHIELD_DUST) * Status.POISON +
-              is_toxic_chain * Status.TOXIC) * triggered
+    protected = ((defender_ability == AbilityEnum.SHIELD_DUST) |
+                 (state.effective_item(1-attacker_idx) == ItemEnum.COVERT_CLOAK))
+    status = is_poison_touch * ~protected * Status.POISON * triggered
 
     # gooey, idk why i take 0 index here but it happens in some places and i think was necessary
     is_gooey = (defender_ability==AbilityEnum.GOOEY)[0] & reacts
-    state = conditional_reduce_boosts(state, attacker_idx, is_gooey, StatEnum.SPEED, 1, True)
+    state = conditional_reduce_boosts(state, attacker_idx, is_gooey, StatEnum.SPEED, 1, True,
+                                      source=1-attacker_idx)
 
     key, state = set_status(key, state, 1 - attacker_idx, status,
                             target_ability=target_ability, source=attacker_idx, cause=Cause.CONTACT)
+    key, state = apply_cute_charm(key, state, attacker_idx)
     return key, state
 
 
@@ -264,21 +320,26 @@ def _secondary_confusion(key, state, target, ability):
     return apply_confusion(key, state, target, target_ability=ability)
 
 
-def _apply_secondary(key, state, *, target, move, ability, index):
-    """Apply one successful slot in status, confusion, stat and flinch order."""
+def _apply_secondary(key, state, *, target, move, ability, index, target_raised):
+    """Apply one successful slot and register any deferred secondary effect."""
     effects = move.secondaries
-    status = effects.status[index]
+    burning = (move.identifier[0] == 807) & target_raised & (index == 0)
+    alluring = (move.identifier[0] == 914) & target_raised & (index == 0)
+    status = jnp.where(burning, Status.BURN, effects.status[index])
     key, state = jax.lax.cond(status != Status.NONE,
         _secondary_status, _unchanged_secondary, key, state, target, status, ability, move.identifier[0])
-    key, state = jax.lax.cond(effects.confusion[index],
+    key, state = jax.lax.cond(effects.confusion[index] | alluring,
         _secondary_confusion, _unchanged_secondary, key, state, target, ability)
     state = stat_changes(state, target, effects.stats[index], effects.stages[index], True,
-                         target_ability=ability)
+                         target_ability=ability, source=1-target)
     state = jax.lax.cond(effects.restriction[index],
         _apply_secondary_condition, _skip_hit_restriction, state, target, move, ability)
     v = state.volatile_status
     flinch = effects.flinch[index] & (ability != A.INNER_FOCUS)
-    return key, state.replace(volatile_status=v.replace(flinched=v.flinched.at[target, 0].set(v.flinched[target, 0] | flinch)))
+    aria = (move.identifier[0] == 664) & (index == 0)
+    return key, state.replace(volatile_status=v.replace(
+        flinched=v.flinched.at[target, 0].set(v.flinched[target, 0] | flinch),
+        sparkling_aria=v.sparkling_aria.at[target, 0].set(v.sparkling_aria[target, 0] | aria)))
 
 
 def _apply_secondary_condition(state, target, move, ability):
@@ -332,10 +393,11 @@ def _apply_user_secondary(state, *, player, stats, stages):
     return stat_changes(state, player, stats, stages)
 
 
-def _apply_secondary_slot(index, carry, *, triggered, player, target, target_allowed, move, ability):
+def _apply_secondary_slot(index, carry, *, triggered, player, target, target_allowed, move, ability, target_raised):
     """Apply both recipients' effects from the same secondary roll."""
     effects = move.secondaries
-    apply = partial(_apply_secondary, target=target, move=move, ability=ability, index=index)
+    apply = partial(_apply_secondary, target=target, move=move, ability=ability, index=index,
+                    target_raised=target_raised)
     key, state = jax.lax.cond(triggered[index] & target_allowed, apply, _unchanged_secondary, *carry)
     user_stages = effects.user_stages[index]
     user_allowed = jnp.any(user_stages != 0) & (state.active_field('current_hp', player)[0] > 0)
@@ -345,17 +407,22 @@ def _apply_secondary_slot(index, carry, *, triggered, player, target, target_all
     return key, state
 
 
-def secondary_effects(key, state, player, move, reached_target=True):
-    """Roll each secondary once and gate the user and target effects separately."""
+def secondary_effects(key, state, player, move, reached_target=True, *, target_raised=None):
+    """Roll secondaries, using the pre-hit boost history when supplied."""
     key, roll_key = jax.random.split(key)
     target = 1-player
+    if target_raised is None:
+        target_raised = state.damage_history.stats_raised_this_turn[target, state.active_index[target, 0]]
     ability = ability_against_move(state, target, move)[0]
-    chances = move.secondaries.probabilities * jnp.where(state.ability[player, 0] == A.SERENE_GRACE, 2., 1.)
+    suppressed = (move.move_flags[0] & MoveFlags.SHEER_FORCE_BOOST) != 0
+    chances = move.secondaries.probabilities * jnp.where(state.ability[player, 0] == A.SERENE_GRACE, 2., 1.) * ~suppressed
     triggered = jax.lax.cond(move.secondaries.mode[0] == SecondaryEffectType.EXCLUSIVE,
         _roll_exclusive_secondary, _roll_independent_secondary, roll_key, chances)
-    target_allowed = reached_target & (ability != A.SHIELD_DUST) & (state.active_field('current_hp', target)[0] > 0)
+    target_allowed = (reached_target & (ability != A.SHIELD_DUST) &
+                      (state.effective_item(target)[0] != ItemEnum.COVERT_CLOAK) &
+                      (state.active_field('current_hp', target)[0] > 0))
     apply = partial(_apply_secondary_slot, triggered=triggered, player=player, target=target,
-                    target_allowed=target_allowed, move=move, ability=ability)
+                    target_allowed=target_allowed, move=move, ability=ability, target_raised=target_raised)
     key, state = jax.lax.fori_loop(0, SECONDARY_SLOTS, apply, (key, state))
 
     return kings_rock_flinch(key, state, player, move, reached_target=reached_target)
@@ -365,14 +432,15 @@ def after_damage(state, player, move):
     """Apply guaranteed hit callbacks for terrain, hazards, and stage clearing."""
     ident = move.identifier[0]
     target = 1-player
+    suppressed = (move.move_flags[0] & MoveFlags.SHEER_FORCE_BOOST) != 0
     state = state.replace(
         hazards=state.hazards.replace(
-            stealth_rocks=state.hazards.stealth_rocks.at[target].set(state.hazards.stealth_rocks[target] | (ident == 830)),
-            spikes=state.hazards.spikes.at[target].set(jnp.minimum(3, state.hazards.spikes[target] + (ident == 845)))))
+            stealth_rocks=state.hazards.stealth_rocks.at[target].set(state.hazards.stealth_rocks[target] | ((ident == 830) & ~suppressed)),
+            spikes=state.hazards.spikes.at[target].set(jnp.minimum(3, state.hazards.spikes[target] + ((ident == 845) & ~suppressed)))))
     state = jax.lax.cond(ident == 746, _jaw_lock, _skip_jaw_lock, state, player)
     terrain_clear = (ident == 861) | (ident == 798)
     rapid = ident == 229
-    mortal = (ident == 866) & (state.active_field('current_hp', player)[0] > 0)
+    mortal = (ident == 866) & ~suppressed & (state.active_field('current_hp', player)[0] > 0)
     branch = jnp.select((ident == 499, terrain_clear, rapid | mortal), (0, 1, 2), default=3)
     return jax.lax.switch(branch,
         (partial(_after_damage_clear_boosts, target=target), _after_damage_update_field,

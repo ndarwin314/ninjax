@@ -79,6 +79,9 @@ class Move(ArrayTree):
     switch_out: jax.Array = field(default_factory=lambda: jnp.array([False]))
     implemented: jax.Array = field(default_factory=lambda: jnp.array([True]))
     target_self: jax.Array = field(default_factory=lambda: jnp.array([False]))
+    # Whether the move's native target policy includes the opposing Pokémon
+    # for the Pressure PP event in singles.
+    pressure_target: jax.Array = field(default_factory=lambda: jnp.array([True]))
     # Primary confusion composes with target boosts (Swagger and Flatter).
     # Whether type conversion earned its priority-23 power modifier.
     type_power_boost: jax.Array = field(default_factory=lambda: jnp.array([False]))
@@ -148,7 +151,7 @@ class Move(ArrayTree):
                     value = jnp.pad(value, padding)
                 object.__setattr__(self, name, value)
                 continue
-            dtype = jnp.bool_ if name in ('switch_out', 'implemented', 'target_self', 'primary_confusion', 'type_power_boost', 'disabled', 'self_ko', 'perish_effect', 'per_hit_accuracy', 'escalating_power', 'always_crit', 'ignore_defensive', 'always_hit', 'protectable', 'encore_eligible', 'sleep_talk_eligible') else (jnp.float32 if name in ('accuracy', 'recoil_percent', 'healing_fraction', 'drain_fraction', 'self_chance') else jnp.int32)
+            dtype = jnp.bool_ if name in ('switch_out', 'implemented', 'target_self', 'pressure_target', 'primary_confusion', 'type_power_boost', 'disabled', 'self_ko', 'perish_effect', 'per_hit_accuracy', 'escalating_power', 'always_crit', 'ignore_defensive', 'always_hit', 'protectable', 'encore_eligible', 'sleep_talk_eligible') else (jnp.float32 if name in ('accuracy', 'recoil_percent', 'healing_fraction', 'drain_fraction', 'self_chance') else jnp.int32)
             object.__setattr__(self, name, jnp.broadcast_to(jnp.asarray(getattr(self, name), dtype), shape))
 
     def reduce_pp(self, index, increment):

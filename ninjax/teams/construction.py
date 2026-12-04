@@ -67,6 +67,8 @@ FORM_IDS = {name + suffix: value for name, value in {
 }.items() for suffix in ('', 'tera')}
 
 FORM_IDS.update({
+    'greninjabond': FormEnum.GRENINJA_BOND,
+    'hoopaunbound': FormEnum.HOOPA_UNBOUND,
     'taurospaldeacombat': FormEnum.TAUROS_PALDEA_COMBAT,
     'taurospaldeablaze': FormEnum.TAUROS_PALDEA_BLAZE,
     'taurospaldeaaqua': FormEnum.TAUROS_PALDEA_AQUA,
@@ -148,8 +150,12 @@ def make_move(name):
         effects['weather_effect'] = jnp.array([weather_ids[data['weather'].lower()]])
     if data.get('terrain'):
         effects['terrain_effect'] = jnp.array([terrain_ids[data['terrain'].lower()]])
-    if data.get('target') in ('self', 'allySide', 'all') and category == MoveType.STATUS:
+    if data.get('target') in ('self', 'allySide', 'allyTeam', 'all') and category == MoveType.STATUS:
         effects['target_self'] = jnp.array([True])
+    target = data.get('target', 'normal')
+    pressure_target = target not in ('self', 'adjacentAlly', 'adjacentAllyOrSelf',
+                                     'allySide', 'allyTeam', 'allies', 'foeSide')
+    effects['pressure_target'] = jnp.array([pressure_target or bool(data.get('flags', {}).get('mustpressure'))])
     effects['primary_confusion'] = jnp.array([data.get('volatileStatus') == 'confusion'])
     stat_ids = {'atk': 1, 'def': 2, 'spa': 3, 'spd': 4, 'spe': 5, 'accuracy': 6, 'evasion': 7}
     status_ids = {'brn': Status.BURN, 'psn': Status.POISON, 'tox': Status.TOXIC,
@@ -239,7 +245,8 @@ def make_move(name):
                          ('punch', MoveFlags.PUNCHING), ('wind', MoveFlags.WIND),
                          ('failmimic', MoveFlags.CANNOT_MIMIC), ('nosketch', MoveFlags.CANNOT_SKETCH),
                          ('reflectable', MoveFlags.REFLECTABLE), ('failcopycat', MoveFlags.FAIL_COPYCAT),
-                         ('failinstruct', MoveFlags.FAIL_INSTRUCT), ('charge', MoveFlags.CHARGE)]:
+                         ('failinstruct', MoveFlags.FAIL_INSTRUCT), ('charge', MoveFlags.CHARGE),
+                         ('dance', MoveFlags.DANCE)]:
         if data.get('flags', {}).get(source):
             flags |= int(flag)
     if 'flags' in data:
@@ -274,6 +281,7 @@ def make_sandbox_teams(reference):
     """Project reference teams with Pokédex species IDs and explicit omissions.
 
     Unknown species use ID zero; named battle mechanics rely on stable IDs.
+    Short move lists fill the remaining slots with empty, unusable moves.
     """
     sides = []
     omissions = []
@@ -284,6 +292,13 @@ def make_sandbox_teams(reference):
             species = config['species']
             species_key = ''.join(c for c in species.lower() if c.isalnum())
             species_data = dex.get(species_key, {})
+            # In this pinned Dex, a form's evolution list matches its nfe flag.
+            # This follows the set's original form through Transform.
+            eviolite_eligible = bool(species_data.get('evos'))
+            # Supplied sets take precedence. For an unspecified variable-gender
+            # species, choose a deterministic male rather than inventing a roll.
+            gender = config.get('gender') or species_data.get('gender') or ('M' if species_data else 'N')
+            gender_id = {'N': 0, 'M': 1, 'F': 2}.get(gender, 0)
             weight_hg = record.get('weight_hg', round(species_data.get('weightkg', 10) * 10))
             plus = record['nature']['plus']
             minus = record['nature']['minus']
@@ -297,13 +312,19 @@ def make_sandbox_teams(reference):
             # Captures use Showdown IDs; catalogue keys are display names.
             by_id = {data['id']: name for name, data in CATALOGUE.items()}
             display = [by_id.get(n, n) for n in names]
+            if not 1 <= len(display) <= 4:
+                raise ValueError(f'{species} must have one to four moves')
             missing = [n for n in display if not is_move_supported(n)]
             omissions.append({'species': species, 'moves': missing, 'ability': config.get('ability'), 'item': config.get('item')})
+            moves = stack([make_move(n) for n in display + [''] * (4 - len(display))])
             types = [int(Type[t.upper()]) for t in record['types']]
             # Unsupported ruleset-only type names stay in the source metadata.
             tera = Type.__members__.get((config.get('tera_type') or '').upper(), Type.NONE)
-            mons.append(Pokemon(type_list=jnp.array(types + [0]*(2-len(types))), moves=stack([make_move(n) for n in display]),
-                                stat_table=stats, species=jnp.array([species_data.get('num', 0)]), form=jnp.array([int(FORM_IDS.get(species_key, FormEnum.DEFAULT))]),
-                                weight_hg=jnp.array([weight_hg]), tera_type=jnp.array([tera])))
+            mons.append(Pokemon(type_list=jnp.array(types + [0]*(2-len(types))), moves=moves,
+                                stat_table=stats, species=jnp.array([species_data.get('num', 0)]),
+                                eviolite_eligible=jnp.array([eviolite_eligible]),
+                                form=jnp.array([int(FORM_IDS.get(species_key, FormEnum.DEFAULT))]),
+                                weight_hg=jnp.array([weight_hg]), tera_type=jnp.array([tera]),
+                                gender=jnp.array([gender_id])))
         sides.append(stack(mons))
     return stack(sides), omissions

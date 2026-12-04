@@ -1,10 +1,13 @@
 """Curated export parsing, reproducible teams, and a projected acceptance battle."""
+from dataclasses import replace
+
 import jax
 import jax.numpy as jnp
 import pytest
 
 from ninjax.enums.abilities import AbilityEnum
 from ninjax.enums.items import ItemEnum
+from ninjax.item_rules import fling_power
 from ninjax.prototype import run_curated
 from ninjax.teams.curated import (
     load_sets,
@@ -103,6 +106,23 @@ def test_curated_item_projection(compiled_sample_teams):
     assert all(report['item'] is None or not report['item'] for report in reports)
     teams, indices = compiled_sample_teams(jax.random.key(3), pool)
     assert jnp.array_equal(teams.item, pool.item[indices])
+
+
+def test_pinned_generator_items_project_with_their_fling_power():
+    """The final generator item entries resolve to stable battle IDs and powers."""
+    cases = (
+        ('Custap Berry', ItemEnum.CUSTAP_BERRY, 10),
+        ('Eviolite', ItemEnum.EVIOLITE, 40),
+        ('Scope Lens', ItemEnum.SCOPE_LENS, 30),
+        ('Silver Powder', ItemEnum.SILVER_POWDER, 10),
+    )
+    sets = load_sets()[:6]
+    configured = tuple(replace(config, item=name) for config, (name, _, _) in zip(sets[:4], cases, strict=True))
+    pool, omissions = make_item_pool(configured + sets[4:], abilities=True)
+    assert list(pool.item[:4, 0]) == [identity for _, identity, _ in cases]
+    assert all(report['item'] is None for report in omissions)
+    power_for_item = jax.jit(fling_power)
+    assert [power_for_item(item) for item in pool.item[:4, 0]] == [power for _, _, power in cases]
 
 
 @pytest.mark.parametrize('seed', [0, 17, 42])

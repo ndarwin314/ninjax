@@ -8,11 +8,11 @@ from ninjax.calculations.stats import StatBoosts
 from ninjax.enums.abilities import AbilityEnum as A
 from ninjax.enums.field import TerrainEnum as T, WeatherEnum as W
 from ninjax.enums.items import ItemEnum as I
-from ninjax.enums.moves import MoveType
+from ninjax.enums.moves import MoveFlags, MoveType
 from ninjax.enums.pokemon import StatEnum as S, Status, Type
 from ninjax.item_rules import item_is_suppressed
-from ninjax.knowledge import remember_item
-from ninjax.records.events import EventKind, emit
+from ninjax.knowledge import remember_ability, remember_item
+from ninjax.records.events import Cause, EventKind, emit
 from ninjax.side.queries import (
     ability_against_move,
     berry_allowed,
@@ -57,8 +57,12 @@ def _restore_negative_stages(s, *, player, normal, accuracy):
 
 def apply_flung_item(state, target, item):
     """Apply a thrown berry or herb to a living direct-hit recipient."""
-    state = apply_eaten_berry(state, target, item, effect_active=held_item_active(state, target))
     alive = state.active_field('current_hp', target)[0] > 0
+    active = held_item_active(state, target)
+    # Fling dispatches EatItem and records eating even when suppression
+    # prevents the target's berry payload from taking effect.
+    state = _remember_eaten_berry(state, target, item, alive)
+    state = apply_eaten_berry(state, target, item, effect_active=active)
     state = clear_mental_restrictions(state, target, alive & (item == I.MENTAL_HERB))
     return jax.lax.cond(alive & (item == I.WHITE_HERB), partial(
         _restore_negative_stages, player=target, normal=state.boosts.normal_boosts[target],
@@ -66,8 +70,8 @@ def apply_flung_item(state, target, item):
 
 
 def _update_items_update(player, s):
-    """Check status berries before the post-action White Herb check."""
-    return white_herb(status_berry(after_hp_change(s, player), player), player)
+    """Check reactive berries before the post-action White Herb check."""
+    return white_herb(leppa_berry(status_berry(after_hp_change(s, player), player), player), player)
 
 
 def _kings_rock_flinch_roll(args, *, player, target):
@@ -82,15 +86,15 @@ def _kings_rock_flinch_roll(args, *, player, target):
 
 def _remove_held_item(s, *, holder, source):
     """Remove held item."""
-    return _assign_item(s, holder, I.NONE, source)
+    return _assign_item(s, holder, I.NONE, source, take=True)
 
 
 def _swap_items_exchange(s, *, source, other, target, own):
     """Publish both sides of the swap before reacting to received items."""
     previous_source = s.event_context.source
     s = s.replace(event_context=s.event_context.replace(source=jnp.asarray(source, jnp.int32)))
-    s = _assign_item(s, source, other, source)
-    s = _assign_item(s, target, own, source)
+    s = _assign_item(s, source, other, source, take=True)
+    s = _assign_item(s, target, own, source, take=True)
     s = _activate_received_item(s, source)
     s = _activate_received_item(s, target)
     s = refresh_paradox(s)
@@ -183,8 +187,9 @@ def kings_rock_flinch(key, state, player, move, *, reached_target=True):
         (move.move_type[0] != MoveType.STATUS) & ~jnp.any(move.secondaries.flinch) &
         # Sheer Force runs before the item adds its secondary. Its later
         # suppression applies only when the original move earned its boost.
-        ((state.ability[player, 0] != A.SHEER_FORCE) | ~jnp.any(move.secondaries.probabilities > 0)) &
+        ((move.move_flags[0] & MoveFlags.SHEER_FORCE_BOOST) == 0) &
         (ability != A.SHIELD_DUST) & (ability != A.INNER_FOCUS) &
+        (state.effective_item(target)[0] != I.COVERT_CLOAK) &
         (state.active_field('current_hp', target)[0] > 0))
     roll = partial(_kings_rock_flinch_roll, player=player, target=target)
     return jax.lax.cond(eligible, roll, _identity, (key, state))
@@ -198,7 +203,111 @@ def held_item_active(state, player):
 
 def is_berry(item):
     """Recognize every berry in the represented item inventory."""
-    return (item == I.SITRUS_BERRY) | (item == I.CHESTO_BERRY) | (item == I.LUM_BERRY)
+    return ((item == I.SITRUS_BERRY) | (item == I.CHESTO_BERRY) | (item == I.LUM_BERRY) |
+            (item == I.LEPPA_BERRY) | (item == I.CUSTAP_BERRY))
+
+
+def _eat_custap(state, player):
+    """Eat Custap at the fractional-priority event before moves execute."""
+    context = state.event_context
+    state = state.replace(event_context=context.replace(
+        source=jnp.asarray(player, jnp.int32), cause=jnp.int32(Cause.OTHER), move_id=jnp.int32(0)))
+    # Custap's eaten effect is empty; Cheek Pouch is the shared EatItem reaction.
+    state = cheek_pouch(consume(state, player), player)
+    return state.replace(event_context=context)
+
+
+def _custap_player(player, carry):
+    """Resolve one queued move's Custap callback in player order."""
+    state, move_types, fractional, enabled = carry
+    hp = state.active_field('current_hp', player)[0]
+    maximum = state.active_stats(player)[0]
+    ability = state.ability[player, 0]
+    gluttony = (ability == A.GLUTTONY) & ~state.volatile_status.ability_state.gluttony_gas_ended[player, 0]
+    threshold = jnp.where(gluttony, 2, 4)
+    mycelium_status = (ability == A.MYCELIUM_MIGHT) & (move_types[player] == MoveType.STATUS)
+    eat = (enabled[player] & (fractional[player] <= 0) & ~mycelium_status & (hp > 0) &
+           (hp * threshold <= maximum) & (state.effective_item(player)[0] == I.CUSTAP_BERRY) &
+           berry_allowed(state.ability[1-player, 0], state.active_field('current_hp', 1-player)[0]))
+    state = jax.lax.cond(eat, _eat_custap, _keep_custap, state, player)
+    return state, move_types, fractional.at[player].set(jnp.where(eat, 1, fractional[player])), enabled
+
+
+def _keep_custap(state, player):
+    """Keep the item and battle unchanged when Custap cannot activate."""
+    return state
+
+
+def custap_priorities(state, move_types, fractional, enabled):
+    """Resolve both queued Custap attempts and return fractional priorities.
+
+    Each input array has shape (2,). Only move choices run the callback.
+    """
+    state, _, fractional, _ = jax.lax.fori_loop(
+        0, 2, _custap_player, (state, move_types, fractional, enabled))
+    return state, fractional
+
+
+def leppa_berry(state, player):
+    """Eat Leppa Berry after an eligible move slot reaches zero PP."""
+    ids, pp, maximum, implemented = _leppa_move_fields(state, player)
+    eligible_move = (ids != 0) & implemented & (maximum > 0) & (pp == 0)
+    enabled = ((state.effective_item(player)[0] == I.LEPPA_BERRY) & jnp.any(eligible_move) &
+               (state.active_field('current_hp', player)[0] > 0) &
+               berry_allowed(state.ability[1-player, 0], state.active_field('current_hp', 1-player)[0]))
+    return jax.lax.cond(enabled, _eat_leppa, _keep_leppa, state, player)
+
+
+def _leppa_move_fields(state, player):
+    """Read actual move slots, including an overlaid called-move caller."""
+    ids = state.active_move_field('identifier', player)[:, 0]
+    pp = state.active_move_field('current_pp', player)[:, 0]
+    maximum = state.active_move_field('max_pp', player)[:, 0]
+    implemented = state.active_move_field('implemented', player)[:, 0]
+    called = state.volatile_status.called_move
+    slot = called.temporary_slot[player, 0]
+    index = jnp.clip(slot, 0, 3)
+    temporary = (slot >= 0) & (ids[index] == called.called_move_id[player, 0])
+    ids = ids.at[index].set(jnp.where(temporary, called.caller_id[player, 0], ids[index]))
+    pp = pp.at[index].set(jnp.where(temporary, called.caller_pp[player, 0], pp[index]))
+    maximum = maximum.at[index].set(jnp.where(temporary, called.caller_max_pp[player, 0], maximum[index]))
+    implemented = implemented.at[index].set(jnp.where(temporary, called.caller_implemented[player, 0], implemented[index]))
+    return ids, pp, maximum, implemented
+
+
+def _restore_leppa_pp(state, player, enabled):
+    """Restore the first zero-PP move, or the first depleted move on forced eating."""
+    ids, pp, maximum, implemented = _leppa_move_fields(state, player)
+    valid = (ids != 0) & implemented & (maximum > 0)
+    zero = valid & (pp == 0)
+    depleted = valid & (pp < maximum)
+    candidates = jnp.where(jnp.any(zero), zero, depleted)
+    index = jnp.argmax(candidates)
+    restore = jnp.asarray(enabled).reshape(()) & jnp.any(candidates)
+    amount = jnp.where(state.ability[player, 0] == A.RIPEN, 20, 10)
+    value = jnp.where(restore, jnp.minimum(maximum[index], pp[index] + amount), pp[index])
+    v = state.volatile_status
+    called = v.called_move
+    temporary = ((called.temporary_slot[player, 0] == index) &
+                 (state.active_move_field('identifier', player)[index, 0] == called.called_move_id[player, 0]))
+    slot = state.active_index[player, 0]
+    moves = state.team.moves
+    old = moves.current_pp[player, slot, index, 0]
+    moves = moves.replace(current_pp=moves.current_pp.at[player, slot, index, 0].set(
+        jnp.where(temporary, old, value)))
+    called = called.replace(caller_pp=called.caller_pp.at[player, 0].set(
+        jnp.where(temporary, value, called.caller_pp[player, 0])))
+    return state.replace(team=state.team.replace(moves=moves), volatile_status=v.replace(called_move=called))
+
+
+def _eat_leppa(state, player):
+    """Consume the holder's Leppa and apply its shared eaten payload."""
+    return apply_eaten_berry(consume(state, player), player, I.LEPPA_BERRY)
+
+
+def _keep_leppa(state, player):
+    """Keep the holder unchanged while Leppa's trigger is absent."""
+    return state
 
 
 def consume(state, player, enabled=True, *, recoverable=True, eaten=True):
@@ -211,24 +320,53 @@ def _consume_held_item(state, player, item, enabled, recoverable=True, eaten=Tru
     used = jnp.asarray(enabled).reshape(()) & (item[0] != I.NONE)
     state = emit(state, EventKind.ITEM, player, detail=item[0], enabled=used)
     state = remember_item(state, player, I.NONE, used)
+    state = _activate_unburden(state, player, used)
+    state = _remember_eaten_berry(state, player, item[0], used & eaten)
     slot = state.active_index[player, 0]
     old = state.consumed_items[player, slot]
     v = state.volatile_status
     lock = v.restrictions.choice_lock[player, 0]
     state = state.replace(
         consumed_items=state.consumed_items.at[player, slot].set(jnp.where(used & recoverable, item[0], old)),
-        ate_berry=state.ate_berry.at[player, slot].set(
-            state.ate_berry[player, slot] | (used & eaten & is_berry(item[0]))),
         volatile_status=v.replace(restrictions=v.restrictions.replace(
             choice_lock=v.restrictions.choice_lock.at[player, 0].set(jnp.where(used & is_choice_item(item[0]), -1, lock)))))
     return update_active_fields(state, player, item=jnp.where(used, I.NONE, item))
 
 
-def _assign_item(state, holder, item, source):
+def _activate_unburden(state, player, removed):
+    """Latch an actual use or take while Unburden is effective."""
+    v = state.volatile_status
+    ability = v.ability_state
+    active = ability.unburden.at[player, 0].set(
+        ability.unburden[player, 0] | (removed & (state.ability[player, 0] == A.UNBURDEN)))
+    return state.replace(volatile_status=v.replace(ability_state=ability.replace(unburden=active)))
+
+
+def _schedule_cud_chew(state, player, item, enabled):
+    """Capture the berry payload for the next turn's residual callback."""
+    v = state.volatile_status
+    a = v.ability_state
+    remember = enabled & is_berry(item) & (state.ability[player, 0] == A.CUD_CHEW)
+    return state.replace(volatile_status=v.replace(ability_state=a.replace(
+        cud_chew_item=a.cud_chew_item.at[player, 0].set(jnp.where(remember, item, a.cud_chew_item[player, 0])),
+        cud_chew_turns=a.cud_chew_turns.at[player, 0].set(jnp.where(
+            remember, 2 - state.berry_residual_passed.astype(jnp.int32), a.cud_chew_turns[player, 0])))))
+
+
+def _remember_eaten_berry(state, player, item, enabled):
+    """Mark a berry eaten and dispatch its EatItem memory."""
+    slot = state.active_index[player, 0]
+    eaten = state.ate_berry.at[player, slot].set(state.ate_berry[player, slot] | (enabled & is_berry(item)))
+    return _schedule_cud_chew(state.replace(ate_berry=eaten), player, item, enabled)
+
+
+def _assign_item(state, holder, item, source, *, take=False):
     """Commit a validated public item mutation and clean up Choice lock state."""
     old = state.active_field('item', holder)[0]
     old_choice = is_choice_item(old)
     new_choice = is_choice_item(item)
+    if take:
+        state = _activate_unburden(state, holder, old != I.NONE)
     state = update_active_fields(state, holder, item=jnp.asarray(item, jnp.int32).reshape((1,)))
     v = state.volatile_status
     state = state.replace(volatile_status=v.replace(restrictions=v.restrictions.replace(choice_lock=v.restrictions.choice_lock.at[holder, 0].set(
@@ -243,7 +381,7 @@ def _assign_item(state, holder, item, source):
 
 def _activate_received_item(state, holder):
     """Run represented Sitrus and Mental Herb effects after an atomic transfer."""
-    state = white_herb(status_berry(after_hp_change(state, holder), holder), holder)
+    state = white_herb(leppa_berry(status_berry(after_hp_change(state, holder), holder), holder), holder)
     return mental_herb(state, holder)
 
 
@@ -253,7 +391,7 @@ def mental_herb(state, holder, enabled=True):
     herb = (enabled & (state.active_field('item', holder)[0] == I.MENTAL_HERB) & (state.active_field('current_hp', holder)[0] > 0) &
             ((v.restrictions.disable_turns[holder, 0] > 0) | (v.restrictions.encore_turns[holder, 0] > 0) |
              (v.restrictions.taunt_turns[holder, 0] > 0) | (v.restrictions.heal_block_turns[holder, 0] > 0) |
-             v.restrictions.tormented[holder, 0]) &
+             v.restrictions.tormented[holder, 0] | (v.infatuation_source_slot[holder, 0] >= 0)) &
             ~item_is_suppressed(state.ability[holder, 0], state.magic_room_duration, v.embargo_turns[holder, 0]))
     state = consume(state, holder, herb)
     return clear_mental_restrictions(state, holder, herb)
@@ -270,7 +408,9 @@ def clear_mental_restrictions(state, holder, enabled=True):
         values = getattr(restrictions, name)
         restrictions = restrictions.replace(**{
             name: values.at[holder, 0].set(jnp.where(herb, 0, values[holder, 0]))})
-    return state.replace(volatile_status=v.replace(restrictions=restrictions))
+    return state.replace(volatile_status=v.replace(restrictions=restrictions,
+        infatuation_source_slot=v.infatuation_source_slot.at[holder, 0].set(
+            jnp.where(herb, -1, v.infatuation_source_slot[holder, 0]))))
 
 
 def remove_item(state, holder, source, enabled=True, *, holder_ability=None):
@@ -309,7 +449,7 @@ def swap_items(state, source, target, enabled=True):
 
 def _steal_item(state, *, recipient, holder, item):
     """Transfer both slots before checking the recipient's item reaction."""
-    state = _assign_item(state, holder, I.NONE, recipient)
+    state = _assign_item(state, holder, I.NONE, recipient, take=True)
     return _activate_received_item(_assign_item(state, recipient, item, recipient), recipient)
 
 
@@ -333,6 +473,7 @@ def _apply_berry(state, *, player, item):
     healed = jnp.minimum(maximum, hp + jnp.where(heal, jnp.maximum(1, maximum // 4), 0))
     state = _emit_hp_change(state, player, hp, healed, maximum)
     state = update_active_fields(state, player, current_hp=healed)
+    state = _restore_leppa_pp(state, player, item == I.LEPPA_BERRY)
     lum = item == I.LUM_BERRY
     confused = state.volatile_status.confusion_turns[player, 0] > 0
     status = state.active_field('status', player)[0]
@@ -360,7 +501,9 @@ def force_eat_berry(state, player, enabled=True):
 
 def release_fling_item(state, player, item):
     """Spend the prepared Fling item once, even after a failed hit."""
-    return consume(state, player, (item != I.NONE) & (state.active_field('item', player)[0] == item), eaten=False)
+    released = (item != I.NONE) & (state.active_field('item', player)[0] == item)
+    state = _schedule_cud_chew(state, player, item, released)
+    return consume(state, player, released, eaten=False)
 
 
 def destroy_opposing_berry(state, player, target, *, holder_ability=None):
@@ -374,13 +517,23 @@ def eat_opposing_berry(state, player, target, *, holder_ability=None):
     item = state.active_field('item', target)[0]
     eligible = is_berry(item) & (state.active_field('current_hp', player)[0] > 0)
     state, removed = remove_item(state, target, player, eligible, holder_ability=holder_ability)
+    # Bug Bite and Pluck count as eating for Belch, but their EatItem effect
+    # is specifically excluded from Cud Chew's replay.
+    slot = state.active_index[player, 0]
+    state = state.replace(ate_berry=state.ate_berry.at[player, slot].set(
+        state.ate_berry[player, slot] | removed))
     return apply_eaten_berry(state, player, item, removed, effect_active=held_item_active(state, player))
 
 
 def _recover_item(state, *, player, slot, item):
     """Clear prior consumption before assigning and activating the restored item."""
+    return _activate_received_item(_restore_consumed_item(state, player, slot, item), player)
+
+
+def _restore_consumed_item(state, player, slot, item):
+    """Return the remembered item to the active holder's empty slot."""
     state = state.replace(consumed_items=state.consumed_items.at[player, slot].set(I.NONE))
-    return _activate_received_item(_assign_item(state, player, item, player), player)
+    return _assign_item(state, player, item, player)
 
 
 def recycle_item(state, player):
@@ -390,6 +543,94 @@ def recycle_item(state, player):
     allowed = (item != I.NONE) & (state.active_field('item', player)[0] == I.NONE)
     return jax.lax.cond(allowed, partial(_recover_item, player=player, slot=slot, item=item),
                        _identity, state), allowed
+
+
+def _reveal_berry_ability(state, player, ability):
+    """Publish the holder's ability activation at the residual checkpoint."""
+    context = state.event_context
+    state = state.replace(event_context=context.replace(source=jnp.asarray(player, jnp.int32)))
+    state = emit(remember_ability(state, player, ability), EventKind.ABILITY, player, detail=ability)
+    return state.replace(event_context=context)
+
+
+def _harvest_recover(state, player, slot, item):
+    """Restore a berry and leave its eating check to the item-update phase."""
+    state = _reveal_berry_ability(state, player, A.HARVEST)
+    return _restore_consumed_item(state, player, slot, item)
+
+
+def _skip_harvest(state, player, slot, item):
+    """Keep the held slot and consumption history when Harvest cannot restore."""
+    return state
+
+
+def _roll_harvest(key):
+    """Return a half-chance Harvest roll outside effective sun."""
+    key, subkey = jax.random.split(key)
+    return key, jax.random.bernoulli(subkey)
+
+
+def _guarantee_harvest(key):
+    """Harvest succeeds in effective sun without a random draw."""
+    return key, jnp.bool_(True)
+
+
+def _harvest_residual(key, state, player):
+    """Try the active holder's most recently consumed item at order 28."""
+    weather = effective_weather(state.weather.weather, state.ability, state.active_field('current_hp'))
+    key, rolled = jax.lax.cond(weather == W.SUN, _guarantee_harvest, _roll_harvest, key)
+    slot = state.active_index[player, 0]
+    item = state.consumed_items[player, slot]
+    restore = rolled & is_berry(item) & (state.active_field('item', player)[0] == I.NONE)
+    return key, jax.lax.cond(restore, _harvest_recover, _skip_harvest, state, player, slot, item)
+
+
+def _replay_cud_chew(state, player, item):
+    """Replay the berry without consuming or assigning the currently held item."""
+    state = _reveal_berry_ability(state, player, A.CUD_CHEW)
+    state = emit(state, EventKind.ITEM, player, detail=item,
+                 before=state.active_field('item', player)[0], after=state.active_field('item', player)[0])
+    return apply_eaten_berry(state, player, item, effect_active=held_item_active(state, player))
+
+
+def _skip_cud_chew(state, player, item):
+    """Keep the holder unchanged when no berry is due."""
+    return state
+
+
+def _cud_chew_residual(key, state, player):
+    """Tick the stored berry while the ability is effective, then replay at zero."""
+    v = state.volatile_status
+    a = v.ability_state
+    item = a.cud_chew_item[player, 0]
+    turns = a.cud_chew_turns[player, 0]
+    due = (turns == 1) & is_berry(item)
+    state = state.replace(volatile_status=v.replace(ability_state=a.replace(
+        cud_chew_turns=a.cud_chew_turns.at[player, 0].set(jnp.maximum(0, turns - 1)),
+        cud_chew_item=a.cud_chew_item.at[player, 0].set(jnp.where(due, I.NONE, item)))))
+    return key, jax.lax.cond(due, _replay_cud_chew, _skip_cud_chew, state, player, item)
+
+
+def _skip_berry_ability(key, state, player):
+    """Do not tick a suppressed or absent ability."""
+    return key, state
+
+
+def _berry_residual_player(index, carry, *, order):
+    """Visit one living holder in residual Speed order."""
+    key, state = carry
+    player = order[index]
+    ability = state.ability[player, 0]
+    living = state.active_field('current_hp', player)[0] > 0
+    branch = jnp.select((living & (ability == A.HARVEST), living & (ability == A.CUD_CHEW)), (1, 2), default=0)
+    return jax.lax.switch(branch, (_skip_berry_ability, _harvest_residual, _cud_chew_residual), key, state, player)
+
+
+@jax.jit
+def run_berry_abilities(key, state, order):
+    """Run Harvest and Cud Chew before late held-item updates."""
+    key, state = jax.lax.fori_loop(0, 2, partial(_berry_residual_player, order=order), (key, state))
+    return key, state.replace(berry_residual_passed=jnp.bool_(True))
 
 
 def refresh_paradox(state):

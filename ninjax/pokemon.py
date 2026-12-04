@@ -10,7 +10,11 @@ from ninjax.tree import ArrayTree, broadcast_tree, is_tree_placeholder
 
 
 class Pokemon(ArrayTree):
-    """Team leaves use (2 players, 6 slots, features); moves add a move axis."""
+    """Team leaves use (2 players, 6 slots, features); moves add a move axis.
+
+    The eviolite_eligible leaf has one feature per Pokémon. A value of -1
+    derives eligibility from the default species form, while 0 and 1 override it.
+    """
     type_list: jax.Array
     moves: Move
     base_types: jax.Array = None
@@ -25,7 +29,8 @@ class Pokemon(ArrayTree):
     #name: jax.Array = jnp.int32([0])
     #level: jax.Array = jnp.int32([0])
     is_alive: jax.Array = field(default_factory=lambda: jnp.bool([1]))
-    gender: jax.Array = field(default_factory=lambda: jnp.bool([0]))
+    # 0 genderless/unknown, 1 male, 2 female.
+    gender: jax.Array = field(default_factory=lambda: jnp.int32([0]))
     is_terastallized: jax.Array = field(default_factory=lambda: jnp.bool([0]))
     status: jax.Array = field(default_factory=lambda: jnp.int32([0]))
     ability: jax.Array = field(default_factory=lambda: jnp.int32([0]))
@@ -33,6 +38,7 @@ class Pokemon(ArrayTree):
     #item: jax.Array = jnp.int32([0])
     stat_table: StatTable = field(default_factory=StatTable)
     current_hp: jax.Array = None
+    eviolite_eligible: jax.Array = field(default_factory=lambda: jnp.int32([-1]))
     # TODO add stats conditions and volatile status conditions
 
     def __post_init__(self):
@@ -44,11 +50,11 @@ class Pokemon(ArrayTree):
         object.__setattr__(self, 'type_list', jnp.asarray(self.type_list, jnp.int32))
         object.__setattr__(self, 'base_types', jnp.asarray(self.type_list if self.base_types is None else self.base_types, jnp.int32))
         object.__setattr__(self, 'stat_table', broadcast_tree(self.stat_table, batch))
-        for name in ('species', 'form', 'weight_hg', 'item', 'tera_type', 'is_alive', 'gender', 'is_terastallized', 'status', 'ability', 'sleep_counter', 'current_hp'):
+        for name in ('species', 'eviolite_eligible', 'form', 'weight_hg', 'item', 'tera_type', 'is_alive', 'gender', 'is_terastallized', 'status', 'ability', 'sleep_counter', 'current_hp'):
             value = getattr(self, name)
             if value is None:
-                value = self.stat_table.stats[..., :1]
-            dtype = jnp.bool_ if name in ('is_alive', 'gender', 'is_terastallized') else jnp.int32
+                value = -1 if name == 'eviolite_eligible' else self.stat_table.stats[..., :1]
+            dtype = jnp.bool_ if name in ('is_alive', 'is_terastallized') else jnp.int32
             object.__setattr__(self, name, jnp.broadcast_to(jnp.asarray(value, dtype), batch + (1,)))
 
     def replace_row(self, idx, new_pokemon):

@@ -16,6 +16,7 @@ REFERENCE = Path(__file__).parent / 'fixtures/showdown/battle-1.json'
 
 
 def test_reference_projection_is_explicit():
+    """Keep the recorded team stats and every supported move in the neutral sandbox."""
     data = json.loads(REFERENCE.read_text())
     teams, omitted = make_sandbox_teams(data)
     assert teams.current_hp.shape == (2, 6, 1)
@@ -23,7 +24,7 @@ def test_reference_projection_is_explicit():
     assert jnp.all(teams.item == 0)
     expected_hp = [[p['maxhp'] for p in side] for side in data['initial']]
     np.testing.assert_array_equal(teams.current_hp[..., 0], expected_hp)
-    assert any(p['moves'] for p in omitted)
+    assert all(not p['moves'] for p in omitted)
     assert jnp.all(jnp.where(teams.moves.implemented, True, teams.moves.current_pp == 0))
 
 

@@ -23,7 +23,7 @@ from ninjax.side.form_effects import held_crowned_form, held_origin_form, palafi
 from ninjax.side.hp_effects import take_damage_percent
 from ninjax.side.item_effects import cure_status, update_items
 from ninjax.side.property_effects import pass_power_trick, restore_move_bank, transform
-from ninjax.side.queries import ability_against_move, ability_with_bypass
+from ninjax.side.queries import ability_with_bypass
 from ninjax.side.trapping import clear_source_linked
 from ninjax.side.stat_effects import conditional_reduce_boosts
 from ninjax.side.state import BattleState
@@ -91,14 +91,6 @@ def forced_switch_move(move):
     """Recognize moves that request the shared status drag continuation."""
     identifier = move.identifier[0]
     return (identifier == 18) | (identifier == 46)
-
-
-def reflected_switching_source(state, attacker, move):
-    """Return the resolved user of a reflectable switching move."""
-    target = 1 - attacker
-    reflects = (ability_against_move(state, target, move)[0] == AbilityEnum.MAGIC_BOUNCE) & (
-        state.volatile_status.continuation.semi_invulnerability[target, 0] == 0)
-    return jnp.where(reflects, target, attacker)
 
 
 def force_switch_target(key, state, attacker, *, wind=True, enabled=True, damaging=False,
@@ -236,6 +228,7 @@ def reset_switch_effects(state, side_idx, transfer=0):
         # Focus Energy and Magnet Rise pass with Baton Pass. Lock-On's source
         # and its target must both stay in battle.
         focus_energy=volatile.focus_energy.at[side_idx].set(baton & old.focus_energy[side_idx]),
+        electric_charge=volatile.electric_charge.at[side_idx].set(baton & old.electric_charge[side_idx]),
         magnet_rise_turns=volatile.magnet_rise_turns.at[side_idx].set(
             jnp.where(baton, old.magnet_rise_turns[side_idx], 0)),
         lock_on_turns=volatile.lock_on_turns.at[1-side_idx].set(0),
@@ -252,6 +245,8 @@ def reset_switch_effects(state, side_idx, transfer=0):
     history = history.replace(
         hurt_this_turn=history.hurt_this_turn.at[side_idx, slot].set(False),
         stats_lowered_this_turn=history.stats_lowered_this_turn.at[side_idx, slot].set(False),
+        stats_raised_this_turn=history.stats_raised_this_turn.at[side_idx, slot].set(False),
+        damaged_by_this_turn=history.damaged_by_this_turn.at[side_idx, slot].set(False),
         counter_prepared=history.counter_prepared.at[side_idx].set(-1),
         counter_damage=history.counter_damage.at[side_idx, slot].set(0),
         counter_category=history.counter_category.at[side_idx, slot].set(-1),
@@ -300,6 +295,7 @@ def swap_out(
                  apparent_after=apparent_slot(incoming, side_idx))
     outgoing = state.active[side_idx]
     other_ability = state.ability[1-side_idx, 0]
+    gas_ended = (state.ability[side_idx, 0] == AbilityEnum.NEUTRALIZING_GAS) & (outgoing.current_hp[0] > 0)
     prior = state.volatile_status
     baton = transfer == 1
     carry_trick = baton & prior.properties.power_trick[side_idx, 0]
@@ -337,7 +333,7 @@ def swap_out(
     state = start_illusion(state, side_idx)
     state = jax.lax.cond(carry_trick, partial(pass_power_trick, player=side_idx), _identity, state)
     state, _ = suppress_ability(state, side_idx, carry_acid)
-    state = resume_ability(state, 1-side_idx, other_ability)
+    state = resume_ability(state, 1-side_idx, other_ability, gas_ended)
     state = jax.lax.cond(state.entry_recovery[side_idx] != 0,
                          partial(_apply_entry_recovery, player=side_idx), _identity, state)
 
@@ -366,12 +362,10 @@ def swap_out(
         (state.hazards.spikes[side_idx] != 0) / (10 - 2 * state.hazards.spikes[side_idx]) * is_not_flying * is_not_hazard_immune
     )
 
-    # sticky webs
-    # so apparently if a pokemon sets webs and a pokemon with mirror armor is effected by them
-    # then it applies the stat reduction to that mon, but this only happens if they are on field
+    # Sticky Web uses the current opposing active as its stat-change source.
     state = conditional_reduce_boosts(state, side_idx,
-        (is_not_flying * state.hazards.sticky_webs[side_idx]).reshape(()) != 0, StatEnum.SPEED, 1, False,
-        target_ability=entry_ability[0])
+        (is_not_flying * state.hazards.sticky_webs[side_idx]).reshape(()) != 0, StatEnum.SPEED, 1, True,
+        target_ability=entry_ability[0], source=1-side_idx)
 
     # toxic spikes
     # only remove is poison type and not floating

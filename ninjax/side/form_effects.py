@@ -157,7 +157,7 @@ def _launch_prey(key, state, player, form):
     state = take_damage_percent(state, attacker, jnp.where(indirect, .25, 0.))
     living = state.active_field('current_hp', attacker)[0] > 0
     gulping = form == F.CRAMORANT_GULPING
-    state = conditional_reduce_boosts(state, attacker, living & gulping, StatEnum.DEFENSE, 1, True)
+    state = conditional_reduce_boosts(state, attacker, living & gulping, StatEnum.DEFENSE, 1, True, source=player)
     key, state = jax.lax.cond(living & ~gulping, set_status, _skip_status,
                              key, state, attacker, jnp.array([Status.PARALYZE]))
     return key, _set_gulp_form(state, player, F.DEFAULT)

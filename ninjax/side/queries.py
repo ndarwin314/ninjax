@@ -6,6 +6,7 @@ from ninjax.calculations.stat_formulas import STAT_MULTIPLIER_LOOKUP
 
 from ninjax.calculations.logic import triple_or
 from ninjax.calculations.type_effectiveness import calculate_effectiveness_multiplier
+from ninjax.data.load_json import dex
 from ninjax.enums.abilities import AbilityEnum as A, AbilityEnum
 from ninjax.enums.field import TerrainEnum as T, WeatherEnum as W
 from ninjax.enums.items import ItemEnum as I, ItemEnum
@@ -19,6 +20,13 @@ PARALYSIS_IMMUNE_ABILITIES = (AbilityEnum.LIMBER, AbilityEnum.PURIFYING_SALT)
 POISON_IMMUNE_ABILITIES = (AbilityEnum.PURIFYING_SALT, AbilityEnum.IMMUNITY)
 FREEZE_IMMUNE_ABILITIES = (AbilityEnum.PURIFYING_SALT, AbilityEnum.MAGMA_ARMOR)
 SLEEP_IMMUNE_ABILITIES = (AbilityEnum.PURIFYING_SALT, AbilityEnum.INSOMNIA, AbilityEnum.VITAL_SPIRIT)
+
+# Legacy callers can provide a species number without a form-aware override.
+# For those inputs, the default Dex form supplies the eligibility value.
+_BASE_NFE = {entry['num']: bool(entry.get('evos')) for entry in dex.values()
+             if not entry.get('forme')}
+_BASE_NFE_TABLE = jnp.asarray([_BASE_NFE.get(number, False)
+                               for number in range(max(_BASE_NFE) + 1)], jnp.bool_)
 
 
 # Breakable abilities read by the represented hit, damage and reaction paths.
@@ -188,18 +196,32 @@ def effective_speed(state, player, weather):
     speed = jnp.floor(state.active_stats(player)[S.SPEED] * STAT_MULTIPLIER_LOOKUP[6 + stage]).astype(jnp.int32)
     return modify_speed(speed, state.effective_item(player)[0], state.ability[player, 0],
         state.active_field('status', player)[0], weather, state.terrain.terrain,
-        state.volatile_status.ability_state.paradox_stat[player, 0], state.side_conditions.tailwind[player, 0])
+        state.volatile_status.ability_state.paradox_stat[player, 0], state.side_conditions.tailwind[player, 0],
+        state.volatile_status.ability_state.slow_start_turns[player, 0], _unburden_ready(state, player))
 
 
-def stat_modifier(state, player, indices, weather, *, ability=None):
+def stat_modifier(state, player, indices, weather, *, ability=None, eviolite=True):
     """Read the shared item, field, and Speed factors for selected stats."""
     if ability is None:
         ability = state.ability[player, 0]
+    species = state.active_field('species', player)[0]
+    supplied = state.active_field('eviolite_eligible', player)[0]
+    fallback = (species >= 0) & (species < _BASE_NFE_TABLE.size) & _BASE_NFE_TABLE[
+        jnp.clip(species, 0, _BASE_NFE_TABLE.size - 1)]
+    eligible = jnp.asarray(eviolite) & jnp.where(supplied < 0, fallback, supplied > 0)
     return stat_modifier_from_fields(
         indices, state.effective_item(player)[0], ability,
-        state.active_field('species', player)[0], state.effective_types(player, include_added=True),
+        species, state.effective_types(player, include_added=True),
         state.active_field('status', player)[0], weather, state.terrain.terrain,
-        state.volatile_status.ability_state.paradox_stat[player, 0], state.side_conditions.tailwind[player, 0])
+        state.volatile_status.ability_state.paradox_stat[player, 0], state.side_conditions.tailwind[player, 0],
+        state.volatile_status.ability_state.slow_start_turns[player, 0], _unburden_ready(state, player),
+        eligible)
+
+
+def _unburden_ready(state, player):
+    """Require an activated holder whose stored item slot is empty."""
+    return state.volatile_status.ability_state.unburden[player, 0] & (
+        state.active_field('item', player)[0] == I.NONE)
 
 
 def modify_stats(state, player, stats, weather=None):
@@ -223,24 +245,30 @@ def chain_defense_ability(modifier, ability, status, stat):
 
 
 def stat_modifier_from_fields(indices, item, ability, species, types, status, weather,
-                              terrain, paradox_stat, tailwind):
+                              terrain, paradox_stat, tailwind, slow_start_turns=0, unburden_ready=False,
+                              eviolite_eligible=False):
     """Build the shared modifier for one stat or a vector of stat indices."""
     choice = (((indices == S.ATTACK) & (item == I.CHOICE_BAND)) |
               ((indices == S.SPECIAL_ATTACK) & (item == I.CHOICE_SPECS)))
     light_ball = (item == I.LIGHT_BALL) & (species == 25) & ((indices == S.ATTACK) | (indices == S.SPECIAL_ATTACK))
     vest = (indices == S.SPECIAL_DEFENSE) & (item == I.ASSAULT_VEST)
+    eviolite = ((item == I.EVIOLITE) & jnp.asarray(eviolite_eligible) &
+                ((indices == S.DEFENSE) | (indices == S.SPECIAL_DEFENSE)))
     field = ((indices == S.ATTACK) & (ability == A.ORICHALCUM_PULSE) & (weather == W.SUN)) | (
         (indices == S.SPECIAL_ATTACK) & (ability == A.HADRON_ENGINE) & (terrain == T.ELECTRIC))
     weather_defense = ((indices == S.DEFENSE) & (weather == W.SNOW) & jnp.any(types == Type.ICE)) | (
         (indices == S.SPECIAL_DEFENSE) & (weather == W.SANDSTORM) & jnp.any(types == Type.ROCK))
-    modifier = chain_modifier(4096, 6144, choice | vest)
+    modifier = chain_modifier(4096, 6144, choice | vest | eviolite)
     modifier = chain_modifier(modifier, 8192, light_ball)
     modifier = chain_modifier(modifier, 5461, field)
     modifier = chain_modifier(modifier, 6144, weather_defense)
     modifier = chain_modifier(modifier, 5325, indices == paradox_stat)
+    slow = (ability == A.SLOW_START) & (slow_start_turns > 0)
+    modifier = chain_modifier(modifier, 2048, (indices == S.ATTACK) & slow)
     # The scalar Speed query uses this exact same chain without other stat reads.
     return jnp.where(indices == S.SPEED,
-        _speed_modifier(item, ability, status, weather, terrain, paradox_stat, tailwind), modifier)
+        _speed_modifier(item, ability, status, weather, terrain, paradox_stat, tailwind, slow_start_turns,
+                        unburden_ready), modifier)
 
 
 def _speed_factors(ability, status, weather, terrain, tailwind):
@@ -255,11 +283,14 @@ def _speed_factors(ability, status, weather, terrain, tailwind):
             jnp.where(tailwind > 0, 8192, 4096))
 
 
-def _speed_modifier(item, ability, status, weather, terrain, paradox_stat, tailwind):
+def _speed_modifier(item, ability, status, weather, terrain, paradox_stat, tailwind, slow_start_turns,
+                    unburden_ready):
     """Build the shared Speed factor for scalar or vector callers."""
     modifier = chain_modifier(4096, 6144, item == I.CHOICE_SCARF)
     for factor in _speed_factors(ability, status, weather, terrain, tailwind):
         modifier = chain_modifier(modifier, factor)
+    modifier = chain_modifier(modifier, 2048, (ability == A.SLOW_START) & (slow_start_turns > 0))
+    modifier = chain_modifier(modifier, 8192, (ability == A.UNBURDEN) & unburden_ready)
     return chain_modifier(modifier, 6144, paradox_stat == S.SPEED)
 
 
@@ -268,7 +299,9 @@ def _paralyzed_speed(speed, ability, status):
     return jnp.where((status == Status.PARALYZE) & (ability != A.QUICK_FEET), speed // 2, speed)
 
 
-def modify_speed(speed, item, ability, status, weather, terrain, paradox_stat, tailwind):
+def modify_speed(speed, item, ability, status, weather, terrain, paradox_stat, tailwind, slow_start_turns=0,
+                 unburden_ready=False):
     """Apply the shared Speed factors, followed by paralysis."""
-    modifier = _speed_modifier(item, ability, status, weather, terrain, paradox_stat, tailwind)
+    modifier = _speed_modifier(item, ability, status, weather, terrain, paradox_stat, tailwind, slow_start_turns,
+                               unburden_ready)
     return _paralyzed_speed(apply_modifier(speed, modifier), ability, status)
