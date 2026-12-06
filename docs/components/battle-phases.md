@@ -37,6 +37,12 @@ Leftovers, Moody, Speed Boost, Harvest, Cud Chew, status orbs, item updates, Per
 updates and deferred faint resolution. The remaining residual-order checks are
 tracked in [Tasks](../tasks.md).
 
+The scheduler selects HP groups with concrete phase bounds. An ordinary phase
+updates both holders in Speed order before resolving faints. The grouped
+binding and Salt Cure phase applies both effects to each holder before
+advancing to the next holder. Traced group inputs support selecting different
+groups across batch lanes.
+
 The residual module does not import switching, ability/item facades, move
 execution or the environment. Switching uses the shared Frisk ability handler;
 ability handlers may re-export residual functions, so dependencies must continue

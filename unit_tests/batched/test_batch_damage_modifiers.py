@@ -10,6 +10,8 @@ from ninjax.enums.abilities import AbilityEnum as A
 from ninjax.enums.field import WeatherEnum as W
 from ninjax.enums.items import ItemEnum as I
 from ninjax.enums.pokemon import StatEnum
+from ninjax.records.events import EventKind
+from ninjax.side.item_effects import after_hit
 from ninjax.side.queries import stat_modifier
 from ninjax.side.updates import update_active_fields
 from ninjax.teams.construction import make_move
@@ -70,3 +72,37 @@ def test_held_defense_and_critical_modifiers_under_vmap_and_scan(neutral_type):
     defense, critical = evaluate(batch)
     assert jnp.array_equal(defense, jnp.array([[6144, 4096, 6144], [4096, 4096, 4096]]))
     assert jnp.allclose(critical, jnp.array([[1/8, 1/24, 1/8], [1/8, 1/24, 1/8]]))
+
+
+@pytest.mark.jit
+def test_mixed_after_hit_item_reactions(neutral_type):
+    """Keep inactive lanes intact while eligible item effects resolve in order."""
+    _, state = neutral_type
+    attackers = jnp.array([0, 1, 0, 1], jnp.int32)
+    items = (I.NONE, I.WEAKNESS_POLICY, I.ABSORB_BULB, I.WEAKNESS_POLICY)
+    lanes = [update_active_fields(state, 1 - int(attacker), item=jnp.int32([item]))
+             for attacker, item in zip(attackers, items, strict=True)]
+    moves = stack([make_move('Surf'), make_move('Tackle'), make_move('Surf'), make_move('Tackle')])
+    effectiveness = jnp.float32([2., 2., 1., 1.])
+    result = jax.jit(jax.vmap(after_hit))(stack(lanes), attackers, moves,
+                                           jnp.int32([10, 10, 10, 10]), effectiveness)
+
+    assert result.team.item[1, 0, 0, 0] == I.NONE
+    assert result.team.item[2, 1, 0, 0] == I.NONE
+    assert result.boosts.normal_boosts[1, 0, StatEnum.ATTACK] == 2
+    assert result.boosts.normal_boosts[1, 0, StatEnum.SPECIAL_ATTACK] == 2
+    assert result.boosts.normal_boosts[2, 1, StatEnum.SPECIAL_ATTACK] == 1
+    assert result.boosts.normal_boosts[2, 1, StatEnum.ATTACK] == 0
+
+    for lane, item in ((1, I.WEAKNESS_POLICY), (2, I.ABSORB_BULB)):
+        events = result.events
+        item_events = events.valid[lane] & (events.kind[lane] == EventKind.ITEM)
+        boost_events = events.valid[lane] & (events.kind[lane] == EventKind.BOOST)
+        assert jnp.sum(item_events) == 1
+        assert jnp.any(item_events & (events.detail[lane] == item))
+        assert jnp.any(boost_events)
+        assert jnp.argmax(item_events) < jnp.argmax(boost_events)
+
+    for lane in (0, 3):
+        for actual, original in zip(jax.tree.leaves(result), jax.tree.leaves(lanes[lane]), strict=True):
+            assert jnp.array_equal(actual[lane], original)

@@ -32,15 +32,20 @@ _HIT_LOOP_INVARIANT_FIELDS = (
 )
 
 
-def do_damaging_move(key: chex.PRNGKey, state: BattleState, attacker_idx, move: Move, stat_index, boost_value) -> Tuple[chex.PRNGKey, BattleState]:
+def do_damaging_move(
+    key: chex.PRNGKey, state: BattleState, attacker_idx, move: Move, stat_index, boost_value,
+    *, hit_loop_eligible=True,
+) -> Tuple[chex.PRNGKey, BattleState]:
     """Resolve a damaging move and finalize it once.
 
-    ``attacker_idx`` is a player index in a singles battle; ``stat_index`` and
+    ``attacker_idx`` is a player index in a singles battle. ``stat_index`` and
     ``boost_value`` are unused operands shared with the other hit branches.
     Critical-hit and damage-roll keys are split independently for each hit.
     Per-hit accuracy and hit-count policy are carried by the move metadata.
+    ``hit_loop_eligible`` lets a batched caller exclude skipped lanes from
+    the hit-loop continuation predicate.
     """
-    return resolve_multi_hit(key, state, attacker_idx, move)
+    return resolve_multi_hit(key, state, attacker_idx, move, hit_loop_eligible=hit_loop_eligible)
 
 
 def sample_hit_count(key, rule, ability, item):
@@ -132,7 +137,7 @@ def _attempt_multi_hit(args, *, per_hit, index, move, beat_up, attacker_idx, con
 
 
 def _hit_loop_state(state):
-    """Drop the fixed-shape move bank and invariant leaves from the scan carry."""
+    """Drop the fixed-shape move bank and invariant leaves from the hit loop carry."""
     # None has no PyTree leaves. Hit callbacks always receive a restored state.
     return state.replace(team=state.team.replace(moves=None),
                          **dict.fromkeys(_HIT_LOOP_INVARIANT_FIELDS))
@@ -144,51 +149,25 @@ def _restore_hit_loop_state(state, invariants):
     return state.replace(team=state.team.replace(moves=move_bank), **fields)
 
 
-def _attempt_scan_hit(args, *, invariants, per_hit, index, move, beat_up, attacker_idx, contributors):
-    """Restore the full state for one hit, then return the mutable carry."""
-    key, state, hits = args
+def _attempt_loop_hit(loop, *, invariants, per_hit, move, beat_up, attacker_idx, contributors):
+    """Attempt the current hit with the full state, then advance the cursor."""
+    index, (key, state, hits) = loop
     state = _restore_hit_loop_state(state, invariants)
     key, state, hits = _attempt_multi_hit(
         (key, state, hits), per_hit=per_hit, index=index, move=move,
         beat_up=beat_up, attacker_idx=attacker_idx, contributors=contributors)
-    return key, _hit_loop_state(state), hits
+    return index + 1, (key, _hit_loop_state(state), hits)
 
 
-def _multi_hit_scan(
-    carry,
-    index,
-    *,
-    invariants,
-    attacker_idx,
-    target_hits,
-    move,
-    beat_up,
-    per_hit,
-    contributors,
-):
-    """Execute at most one hit, carrying only the mutable battle fields."""
-    key, state, hits = carry
+def _can_continue_hit_loop(loop, *, attacker_idx, target_hits, single, hit_loop_eligible):
+    """Continue while the lane has another eligible hit to attempt."""
+    index, (_, state, hits) = loop
     # Contact can induce sleep between hits; a move called by Sleep Talk
     # is allowed to continue while its user is asleep.
     awake = (index == 0) | (state.active_field('status', attacker_idx)[0] != Status.SLEEP) | state.volatile_status.called_move.sleep_talk_active[attacker_idx, 0]
     can_hit = (state.active_field('current_hp', attacker_idx)[0] > 0) & (state.active_field('current_hp', 1-attacker_idx)[0] > 0) & awake
-    # A missed or skipped attempt leaves the hit count behind the scan index.
-    valid = (index == hits) & (index < target_hits) & (((move.hit_rule[0] == HitRule.SINGLE) & ~beat_up) | can_hit)
-    return jax.lax.cond(
-        valid,
-        partial(
-            _attempt_scan_hit,
-            invariants=invariants,
-            per_hit=per_hit,
-            index=index,
-            move=move,
-            beat_up=beat_up,
-            attacker_idx=attacker_idx,
-            contributors=contributors,
-        ),
-        _identity,
-        carry,
-    ), None
+    # A later-hit miss advances the cursor without increasing the hit count.
+    return hit_loop_eligible & (index < 10) & (index == hits) & (index < target_hits) & (single | can_hit)
 
 
 def _scale_shot_boosts(s, *, attacker_idx):
@@ -203,8 +182,12 @@ def _roll_self_effect(k, *, move):
     return k, random.uniform(subkey) < move.self_chance[0]
 
 
-def resolve_multi_hit(key, state: BattleState, attacker_idx, move: Move):
-    """Resolve up to ten hits with a reduced state carry, then finalize once."""
+def resolve_multi_hit(key, state: BattleState, attacker_idx, move: Move, *, hit_loop_eligible=True):
+    """Resolve up to ten eligible hits with a reduced state carry, then finalize once.
+
+    A staged caller can suppress loop iterations for a lane whose result its
+    outer route discards. That outer route owns the skipped key and state.
+    """
     ability = state.ability[attacker_idx, 0]
     item = state.active_field('item', attacker_idx)[0]
     defender = state.combat_active[1-attacker_idx]
@@ -227,19 +210,22 @@ def resolve_multi_hit(key, state: BattleState, attacker_idx, move: Move):
     per_hit = move.per_hit_accuracy[0] & (ability != AbilityEnum.SKILL_LINK) & (item != ItemEnum.LOADED_DICE)
     # Move-bank updates run outside this loop, including PP payment and switches.
     invariants = (state.team.moves, {name: getattr(state, name) for name in _HIT_LOOP_INVARIANT_FIELDS})
-    (key, state, hits), _ = jax.lax.scan(
+    # Under vmap the loop runs until the last live lane is done. Completed
+    # lanes retain their final carry, including the key and recorded events.
+    single = (hit_rule == HitRule.SINGLE) & ~beat_up
+    _, (key, state, hits) = jax.lax.while_loop(
+        partial(_can_continue_hit_loop, attacker_idx=attacker_idx, target_hits=target_hits, single=single,
+                hit_loop_eligible=hit_loop_eligible),
         partial(
-            _multi_hit_scan,
+            _attempt_loop_hit,
             invariants=invariants,
             attacker_idx=attacker_idx,
-            target_hits=target_hits,
             move=move,
             beat_up=beat_up,
             per_hit=per_hit,
             contributors=contributors,
         ),
-        (key, _hit_loop_state(state), jnp.int32(0)),
-        jnp.arange(10),
+        (jnp.int32(0), (key, _hit_loop_state(state), jnp.int32(0))),
     )
     state = _restore_hit_loop_state(state, invariants)
     # Only this move's contiguous successful prefix counts toward recoil.

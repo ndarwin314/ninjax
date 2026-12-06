@@ -13,7 +13,6 @@ from flax import struct
 from jumanji import specs
 
 from ninjax.records.events import CAPACITY, EventKind, TransitionEvents
-from ninjax.restrictions import active_restriction_mask
 
 
 class _Block:
@@ -130,6 +129,7 @@ class Observation:
 def observe(env, state):
     """Build player-relative observations with public active restrictions."""
     b, t = state.battle, state.battle.team
+    legal_actions, tera_actions, restrictions = env._decision_masks(state)
     # Each observer sees self first. Keep private engine state out of this tree.
     def relative(x):
         return jnp.stack((x, x[::-1]), axis=1)
@@ -160,7 +160,7 @@ def observe(env, state):
 
     disabled = t.moves.disabled[..., 0]
     disabled = disabled.at[jnp.arange(2), b.active_index[:, 0]].set(
-        disabled[jnp.arange(2), b.active_index[:, 0]] | ~active_restriction_mask(b))
+        disabled[jnp.arange(2), b.active_index[:, 0]] | ~restrictions)
     slots = (jnp.arange(2), b.active_index[:, 0])
     species = t.species.at[slots].set(b.active_identity('species'))
     forms = t.form.at[slots].set(b.active_identity('form'))
@@ -280,9 +280,9 @@ def observe(env, state):
         magic_room_duration=b.magic_room_duration, wonder_room_duration=b.wonder_room_duration,
         fairy_lock_turns=b.fairy_lock_turns).items()}
     decision = dict(phase=jnp.broadcast_to(state.phase, (2,)), acting=state.acting_player_mask,
-                    legal_actions=env.legal_action_mask(state),
+                    legal_actions=legal_actions,
                     legal_selection=jnp.full((2, 6), state.phase == 3),
-                    tera_actions=env.tera_action_mask(state))
+                    tera_actions=tera_actions)
     def event_view(player):
         e = b.events.unpack()
         target_own = e.target == player

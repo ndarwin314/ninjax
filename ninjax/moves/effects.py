@@ -181,32 +181,25 @@ def after_every_hit(
                                       source=defender_idx)
     # seed sower
     state = set_terrain(state, TerrainEnum.GRASSY * (defender_ability==AbilityEnum.SEED_SOWER), 5)
-    # weak armor
-    state = conditional_add_boosts(
-        state,
-        defender_idx,
-        (defender_ability==AbilityEnum.WEAK_ARMOR) & defender_alive & (move.move_type==MoveType.PHYSICAL),
-        (StatEnum.DEFENSE, StatEnum.SPEED), (-1, 2)
-    )
-    # anger point
-    is_angry = jnp.logical_and(defender_ability==AbilityEnum.ANGER_POINT, is_crit)[0]
-    state = conditional_add_boosts(state, defender_idx, is_angry, StatEnum.ATTACK, 13)
-
-    # thermal exchange
-    state = conditional_add_boosts(
-        state,
-        defender_idx,
-        (defender_ability==AbilityEnum.THERMAL_EXCHANGE) & defender_alive & (move.type==Type.FIRE),
-        StatEnum.ATTACK, 1
-    )
-    # Simple damaging-hit reactions only boost a surviving holder.
+    # Only one of these abilities can react. Share the stage write and event
+    # append, with zero deltas for stats that the selected ability leaves alone.
+    ability = defender_ability[0]
+    hit_type = move.type[0]
+    weak_armor = (ability == A.WEAK_ARMOR) & defender_alive[0] & (move.move_type[0] == MoveType.PHYSICAL)
+    anger_point = (ability == A.ANGER_POINT) & jnp.asarray(is_crit).reshape(())
+    thermal_exchange = (ability == A.THERMAL_EXCHANGE) & defender_alive[0] & (hit_type == Type.FIRE)
     alive = state.active_field('current_hp', defender_idx)[0] > 0
-    state = conditional_add_boosts(state, defender_idx, alive & (defender_ability[0] == AbilityEnum.WATER_COMPACTION) &
-        (move.type[0] == Type.WATER), StatEnum.DEFENSE, 2)
-    state = conditional_add_boosts(state, defender_idx, alive & (defender_ability[0] == AbilityEnum.JUSTIFIED) &
-        (move.type[0] == Type.DARK), StatEnum.ATTACK, 1)
-    rattled = (move.type[0] == Type.DARK) | (move.type[0] == Type.BUG) | (move.type[0] == Type.GHOST)
-    state = conditional_add_boosts(state, defender_idx, alive & (defender_ability[0] == AbilityEnum.RATTLED) & rattled, StatEnum.SPEED, 1)
+    water_compaction = alive & (ability == A.WATER_COMPACTION) & (hit_type == Type.WATER)
+    justified = alive & (ability == A.JUSTIFIED) & (hit_type == Type.DARK)
+    rattled_type = (hit_type == Type.DARK) | (hit_type == Type.BUG) | (hit_type == Type.GHOST)
+    rattled = alive & (ability == A.RATTLED) & rattled_type
+    attack = jnp.where(anger_point, 13, jnp.int32(thermal_exchange | justified))
+    defense = jnp.where(weak_armor, -1, jnp.where(water_compaction, 2, 0))
+    speed = jnp.where(weak_armor, 2, jnp.int32(rattled))
+    deltas = jnp.stack((attack, defense, speed))
+    state = conditional_add_boosts(state, defender_idx,
+        weak_armor | anger_point | thermal_exchange | water_compaction | justified | rattled,
+        (StatEnum.ATTACK, StatEnum.DEFENSE, StatEnum.SPEED), deltas)
     # do on contact effects
     makes_contact = jnp.logical_and(move.contact,  attacker_ability!=AbilityEnum.LONG_REACH)
     key, state = jax.lax.cond(makes_contact[0],
@@ -381,11 +374,16 @@ def _roll_independent_secondary(roll_key, chances):
 
 def _roll_exclusive_secondary(roll_key, chances):
     """Select at most one slot, preserving relative odds if the total caps."""
-    chances = chances / jnp.maximum(1., jnp.sum(chances))
-    ends = jnp.cumsum(chances)
-    starts = jnp.concatenate((jnp.zeros_like(ends[:1]), ends[:-1]))
+    # There are three slots. Express their thresholds directly so vmap does
+    # not turn the normalization and prefix sums into Triton reductions/scans.
+    first, second, third = chances
+    total = jnp.maximum(1., (first + second) + third)
+    first, second, third = first / total, second / total, third / total
+    second_end = first + second
+    third_end = second_end + third
     roll = random.uniform(roll_key)
-    return (roll >= starts) & (roll < ends)
+    return jnp.stack((roll < first, (roll >= first) & (roll < second_end),
+                      (roll >= second_end) & (roll < third_end)))
 
 
 def _apply_user_secondary(state, *, player, stats, stages):
@@ -393,15 +391,16 @@ def _apply_user_secondary(state, *, player, stats, stages):
     return stat_changes(state, player, stats, stages)
 
 
-def _apply_secondary_slot(index, carry, *, triggered, player, target, target_allowed, move, ability, target_raised):
-    """Apply both recipients' effects from the same secondary roll."""
+def _apply_secondary_slot(cursor, carry, *, slots, player, target, target_allowed, move, ability, target_raised):
+    """Apply both recipients' effects from the selected secondary slot."""
+    index = slots[cursor]
     effects = move.secondaries
     apply = partial(_apply_secondary, target=target, move=move, ability=ability, index=index,
                     target_raised=target_raised)
-    key, state = jax.lax.cond(triggered[index] & target_allowed, apply, _unchanged_secondary, *carry)
+    key, state = jax.lax.cond(target_allowed, apply, _unchanged_secondary, *carry)
     user_stages = effects.user_stages[index]
     user_allowed = jnp.any(user_stages != 0) & (state.active_field('current_hp', player)[0] > 0)
-    state = jax.lax.cond(triggered[index] & user_allowed,
+    state = jax.lax.cond(user_allowed,
         partial(_apply_user_secondary, player=player, stats=effects.user_stats[index], stages=user_stages),
         _preserve_operand, state)
     return key, state
@@ -418,12 +417,18 @@ def secondary_effects(key, state, player, move, reached_target=True, *, target_r
     chances = move.secondaries.probabilities * jnp.where(state.ability[player, 0] == A.SERENE_GRACE, 2., 1.) * ~suppressed
     triggered = jax.lax.cond(move.secondaries.mode[0] == SecondaryEffectType.EXCLUSIVE,
         _roll_exclusive_secondary, _roll_independent_secondary, roll_key, chances)
+    # Pack successful rolls into the first count entries, in slot order.
+    # A dynamic bound skips the stateful branches when no lane rolls an effect.
+    first, second, third = triggered
+    count = jnp.int32(first) + jnp.int32(second) + jnp.int32(third)
+    slots = jnp.stack((jnp.where(first, 0, jnp.where(second, 1, 2)),
+                       jnp.where(first & second, 1, 2), jnp.int32(2)))
     target_allowed = (reached_target & (ability != A.SHIELD_DUST) &
                       (state.effective_item(target)[0] != ItemEnum.COVERT_CLOAK) &
                       (state.active_field('current_hp', target)[0] > 0))
-    apply = partial(_apply_secondary_slot, triggered=triggered, player=player, target=target,
+    apply = partial(_apply_secondary_slot, slots=slots, player=player, target=target,
                     target_allowed=target_allowed, move=move, ability=ability, target_raised=target_raised)
-    key, state = jax.lax.fori_loop(0, SECONDARY_SLOTS, apply, (key, state))
+    key, state = jax.lax.fori_loop(0, count, apply, (key, state))
 
     return kings_rock_flinch(key, state, player, move, reached_target=reached_target)
 

@@ -362,12 +362,14 @@ def test_decision_phases(neutral_type):
     team = resumed.battle.team.replace(current_hp=resumed.battle.team.current_hp.at[0, 1, 0].set(0).at[1, 0, 0].set(0))
     fainted = resumed.replace(battle=resumed.battle.replace(team=team),
                               phase=jnp.int32(Phase.REPLACEMENT), acting_player_mask=jnp.ones(2, bool))
-    replaced, _ = step(fainted, jnp.array([10, 11]))
+    replaced, replacement_info = step(fainted, jnp.array([10, 11]))
     assert replaced.turn == 1
     assert jnp.array_equal(replaced.battle.active_index[:, 0], jnp.array([2, 3]))
     invalid, info = step(replaced, jnp.array([8, 999]))
     assert info.extras['invalid_action']
-    assert not jnp.any(info.observation.transitions.valid)
+    # A rejected action still reports the preceding accepted transition.
+    assert jnp.array_equal(info.observation.transitions.valid, replacement_info.observation.transitions.valid)
+    assert jnp.array_equal(info.observation.transitions.kind, replacement_info.observation.transitions.kind)
     assert invalid.turn == replaced.turn
     # A faster knockout skips the fainted opponent's queued move.
     plain_moves = state.battle.team.moves.replace(switch_out=jnp.zeros_like(moves.switch_out))

@@ -1,6 +1,7 @@
 """Schedule represented end-of-turn effects using live battle state."""
 from enum import IntEnum
 from functools import partial
+from itertools import accumulate
 from typing import Tuple
 
 import chex
@@ -53,6 +54,26 @@ class ResidualHPPhase(IntEnum):
     CURSE = 10
     SALT_CURE = 11
     BINDING_AND_SALT = 12
+
+
+class ResidualHPGroup(IntEnum):
+    """Groups delimited by the field scheduler's non-HP callbacks."""
+
+    BEFORE_CURES = 0
+    AFTER_CURES = 1
+    AFTER_BINDING_TICK = 2
+    AFTER_BERRY_ABILITIES = 3
+
+
+_HP_PHASE_GROUPS = (
+    (ResidualHPPhase.WEATHER, ResidualHPPhase.WISH, ResidualHPPhase.GRASSY_TERRAIN),
+    (ResidualHPPhase.AQUA_RING, ResidualHPPhase.INGRAIN, ResidualHPPhase.LEECH_SEED,
+     ResidualHPPhase.POISON, ResidualHPPhase.BURN, ResidualHPPhase.CURSE),
+    (ResidualHPPhase.BINDING_AND_SALT,),
+    (ResidualHPPhase.BAD_DREAMS,),
+)
+_SCHEDULED_HP_PHASES = tuple(phase for group in _HP_PHASE_GROUPS for phase in group)
+_HP_GROUP_BOUNDS = tuple(accumulate(map(len, _HP_PHASE_GROUPS), initial=0))
 
 
 def residual_speed_order(state):
@@ -166,10 +187,24 @@ def _apply_hp_phase_to_player(index, state, *, phase, order):
                         _apply_residual_hp, _skip_residual_hp, state, player, fraction, phase)
 
 
+def _run_two_holder_hp_phase(state, phase, order):
+    """Apply an ordinary HP phase once to each holder in Speed order."""
+    # Keep one shared HP update body while giving the compiler a fixed bound.
+    return jax.lax.fori_loop(0, 2, partial(_apply_hp_phase_to_player, phase=phase, order=order), state)
+
+
+def _run_binding_and_salt_hp_phase(state, phase, order):
+    """Apply binding and Salt Cure to each holder before advancing to the next."""
+    return jax.lax.fori_loop(0, 4, partial(_apply_hp_phase_to_player, phase=phase, order=order), state)
+
+
 def _run_hp_phase(state, phase, *, order):
     """Apply a phase and resolve its faints before the next phase."""
-    count = jnp.where(phase == ResidualHPPhase.BINDING_AND_SALT, 4, 2)
-    state = jax.lax.fori_loop(0, count, partial(_apply_hp_phase_to_player, phase=phase, order=order), state)
+    # Ordinary phases have exactly two holders. The grouped phase applies two
+    # effects to each holder before the next holder takes either effect.
+    state = jax.lax.cond(phase == ResidualHPPhase.BINDING_AND_SALT,
+                         _run_binding_and_salt_hp_phase, _run_two_holder_hp_phase,
+                         state, phase, order)
     return resolve_faints(state), None
 
 
@@ -181,12 +216,48 @@ def run_hp_residuals(state, phases, order=None):
     return jax.lax.scan(partial(_run_hp_phase, order=order), state, jnp.asarray(phases, jnp.int32))[0]
 
 
+def _run_scheduled_hp_phase(index, state, *, order):
+    """Apply one indexed phase with its usual faint checkpoint."""
+    phase = jnp.asarray(_SCHEDULED_HP_PHASES, jnp.int32)[index]
+    return _run_hp_phase(state, phase, order=order)[0]
+
+
+def _run_scheduled_ordinary_hp_phase(index, state, *, order):
+    """Apply an ordinary scheduled phase and resolve its faint checkpoint."""
+    phase = jnp.asarray(_SCHEDULED_HP_PHASES, jnp.int32)[index]
+    state = _run_two_holder_hp_phase(state, phase, order)
+    return resolve_faints(state)
+
+
+@partial(jax.jit, static_argnames=('group',))
+def _run_static_hp_residual_group(state, order, group):
+    """Run a scheduler group whose phases are known before JAX tracing."""
+    if group == ResidualHPGroup.AFTER_BINDING_TICK:
+        phase = ResidualHPPhase.BINDING_AND_SALT
+        state = _run_binding_and_salt_hp_phase(state, phase, order)
+        return resolve_faints(state)
+    return jax.lax.fori_loop(_HP_GROUP_BOUNDS[group], _HP_GROUP_BOUNDS[group + 1],
+                             partial(_run_scheduled_ordinary_hp_phase, order=order), state)
+
+
+@jax.jit
+def _run_dynamic_hp_residual_group(state, order, group):
+    """Select a residual group at runtime, including in batched callers."""
+    bounds = jnp.asarray(_HP_GROUP_BOUNDS, jnp.int32)
+    return jax.lax.fori_loop(bounds[group], bounds[group + 1],
+                             partial(_run_scheduled_hp_phase, order=order), state)
+
+
+def run_hp_residual_group(state, order, group):
+    """Run a static scheduler group or select a traced group dynamically."""
+    if isinstance(group, ResidualHPGroup):
+        return _run_static_hp_residual_group(state, order, group)
+    return _run_dynamic_hp_residual_group(state, order, group)
+
+
 def end_turn_damage(state: BattleState) -> BattleState:
     """Run all represented HP phases for callers excluding timer and item effects."""
-    phase = ResidualHPPhase
-    return run_hp_residuals(state, (phase.WEATHER, phase.WISH, phase.GRASSY_TERRAIN, phase.AQUA_RING,
-        phase.INGRAIN, phase.LEECH_SEED, phase.POISON, phase.BURN, phase.CURSE, phase.BINDING_AND_SALT,
-        phase.BAD_DREAMS))
+    return run_hp_residuals(state, _SCHEDULED_HP_PHASES)
 
 
 def _tick_side_timer(turns):

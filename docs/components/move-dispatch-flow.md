@@ -228,10 +228,8 @@ field. Direct `do_status_move` callers prepare and commit immediately.
 ```mermaid
 flowchart TD
     A["do_damaging_move -> resolve_multi_hit"] --> B["Choose hit count; identify Beat Up contributors"]
-    B --> C["Fixed 10-iteration lax.scan"]
-    C --> D{"Hit still eligible?"}
-    D -->|"No"| C
-    D -->|"Yes"| E{"Later hit requires accuracy?"}
+    B --> C{"Hit still eligible? Up to 10 attempts"}
+    C -->|"Yes"| E{"Later hit requires accuracy?"}
     E -->|"Yes: miss"| F["Record MISS; stop subsequent attempts"]
     E -->|"No or hit"| G["Set per-hit power; resolve_damaging_hit"]
     G --> H["Base power; crit and random roll; stage/stat selection"]
@@ -246,18 +244,20 @@ flowchart TD
     O --> P["If Pokémon hit: secondary_effects; then applicable after_damage callbacks"]
     P --> C
     F --> C
-    C -->|"Scan complete"| Q["Scale Shot stages; roll shared self-effect chance"]
+    C -->|"No"| Q["Scale Shot stages; roll shared self-effect chance"]
     Q --> R["finish_damaging_move: recharge, self stages, after_move items, after_move_finished, self-KO / winner"]
     R --> S["Return to dispatch and step_move"]
 ```
 
-The scan has a fixed size even for a single hit. Initial accuracy is checked
-before the scan; some multi-hit moves check later hits independently. The
-accumulated `damage` is calculated damage, while `HitResults` records actual
-loss for an individual hit. Multi-hit recoil aggregation by total actual HP loss
-is not implemented. Only certain `after_damage` callbacks also run after a
-Substitute hit. See [passive mechanics](../mechanics/random-battle-passives.md) for supported
-ability/item hooks and their limitations.
+Initial accuracy is checked before the `lax.while_loop`. Some multi-hit moves
+check later hits independently. A staged damage route includes its lane
+eligibility in the loop predicate because `vmap` can evaluate the damage
+callback for lanes whose results the outer route discards. `HitResults`
+records actual loss for each hit. Move finalization uses the accumulated loss
+from the successful hit prefix to calculate multi-hit recoil. Some
+`after_damage` callbacks also run after a Substitute hit. See [passive
+mechanics](../mechanics/random-battle-passives.md) for supported ability and
+item hooks.
 
 ## 7. Status branch and turn aftermath
 

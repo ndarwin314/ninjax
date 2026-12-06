@@ -7,7 +7,7 @@ import jax.numpy as jnp
 from ninjax.calculations.stats import StatBoosts
 from ninjax.enums.abilities import AbilityEnum
 from ninjax.pokemon import Pokemon
-from ninjax.records.events import EventKind, emit
+from ninjax.records.events import EventKind, emit, emit_boost_changes
 from ninjax.side.state import BattleState, VolatileStatus
 
 
@@ -16,25 +16,18 @@ def _reset_volatile_row(value, default, *, side_idx):
     return value.at[side_idx].set(default[side_idx])
 
 
-def _record_boost(stat, carry):
-    """Record a changed stage while carrying loop-invariant event values."""
-    state, old, new, side_idx = carry
-    a, b = old[stat], new[stat]
-    return emit(state, EventKind.BOOST, side_idx, stat, a, b, enabled=a != b), old, new, side_idx
-
-
 def _unchanged_boost_state(state, *unused):
     """Keep state unchanged when a conditional boost does not apply."""
     return state
 
 
 def set_boosts(state: BattleState, side_idx, new_boosts):
-    """Replace one side's stat-stage record and return the updated state."""
+    """Replace one side's stat stages and record actual changes in stat order."""
     old = jnp.concatenate((state.boosts.normal_boosts[side_idx], state.boosts.acc_boosts[side_idx]))
     new_boosts = state.boosts.replace_row(side_idx, new_boosts)
     state = state.replace(boosts=new_boosts)
     new = jnp.concatenate((new_boosts.normal_boosts[side_idx], new_boosts.acc_boosts[side_idx]))
-    return jax.lax.fori_loop(0, 8, _record_boost, (state, old, new, side_idx))[0]
+    return emit_boost_changes(state, side_idx, old, new)
 
 
 def clear_boosts(state: BattleState, side_idx) -> BattleState:

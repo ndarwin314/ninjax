@@ -685,9 +685,14 @@ def after_hp_change(state, player):
     return update_active_fields(state, player, current_hp=final_hp)
 
 
-def after_hit(state, attacker, move, damage, effectiveness):
-    """Activate represented held items after a damaging hit reaches its holder."""
+def _hit_item_pending(carry):
+    """Check whether a lane still has a held-item reaction to apply."""
+    return carry[0]
 
+
+def _apply_hit_item_once(carry, *, attacker, move, damage, effectiveness):
+    """Apply the existing item reactions and clear the lane's pending flag."""
+    _, state = carry
     target = 1-attacker
     item = state.active_field('item', target)
     current_hp = state.active_field('current_hp', target)
@@ -697,5 +702,23 @@ def after_hit(state, attacker, move, damage, effectiveness):
     bulb = ((item[0] == I.ABSORB_BULB) & (current_hp[0] > 0) &
             (damage > 0) & (move.type[0] == Type.WATER))
     state = consume(state, target, bulb)
-    return jax.lax.cond(jnp.asarray(bulb).reshape(()),
+    state = jax.lax.cond(jnp.asarray(bulb).reshape(()),
         partial(_activate_absorb_bulb, target=target), _identity, state)
+    return jnp.bool_(False), state
+
+
+def after_hit(state, attacker, move, damage, effectiveness):
+    """Activate a held item after eligible damage reaches its holder."""
+    target = 1 - attacker
+    item = state.active_field('item', target)[0]
+    live = state.active_field('current_hp', target)[0] > 0
+    damaged = jnp.asarray(damage).reshape(()) > 0
+    policy = (item == I.WEAKNESS_POLICY) & (jnp.asarray(effectiveness).reshape(()) > 1)
+    bulb = (item == I.ABSORB_BULB) & (move.type[0] == Type.WATER)
+    # The single-pass loop skips the stateful callback when no lane needs it.
+    _, state = jax.lax.while_loop(
+        _hit_item_pending,
+        partial(_apply_hit_item_once, attacker=attacker, move=move, damage=damage, effectiveness=effectiveness),
+        (live & damaged & (policy | bulb), state),
+    )
+    return state

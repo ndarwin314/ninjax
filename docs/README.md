@@ -6,6 +6,7 @@
 | [Architecture](architecture.md) | Entry points, state ownership, and component documentation |
 | [Tasks](tasks.md) | Prioritized mechanics and validation work |
 | [Compilation results](compilation/README.md) | Historical measurements, raw JSON reports, and reproduction commands |
+| [Execution benchmark](compilation/execution.md) | GPU throughput, utilization, and branch measurements |
 
 [Mechanics progress](mechanics/curated-mechanics-progress.md) records implemented
 batches and past validation. The [Gen 9 coverage report](mechanics/gen9-random-coverage.json)

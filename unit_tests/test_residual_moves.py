@@ -5,12 +5,13 @@ import pytest
 
 from ninjax.battle.environment import Battle
 from ninjax.battle.field import step_field
-from ninjax.battle.residuals import ResidualHPPhase as HP, run_hp_residuals
+from ninjax.battle.residuals import ResidualHPGroup, ResidualHPPhase as HP, run_hp_residual_group, run_hp_residuals
 from ninjax.battle.switching import prepare_forced_switch, reset_switch_effects
 from ninjax.enums.abilities import AbilityEnum as A
 from ninjax.enums.items import ItemEnum as I
 from ninjax.enums.pokemon import StatEnum as S, Status, Type
 from ninjax.moves.routing import move_not_drawn_in
+from ninjax.records.events import EventKind
 from ninjax.side.residual_conditions import apply_residual_status, tick_syrup_bomb, tick_yawn
 from ninjax.side.trapping import clear_source_linked, voluntary_switch_blocked
 from ninjax.side.updates import update_active_fields
@@ -23,6 +24,26 @@ from unit_tests.test_curated_moves import equip_move
 def hit():
     """Share an ordinary compiled move route across residual effects."""
     return jax.jit(move_not_drawn_in)
+
+
+def test_grouped_binding_and_salt_cure_preserve_holder_order(neutral_type):
+    """Resolve binding and Salt Cure for each holder before the next holder."""
+    _, state = neutral_type
+    volatile = state.volatile_status
+    state = state.replace(volatile_status=volatile.replace(
+        trapping=volatile.trapping.replace(
+            binding_turns=jnp.int32([[3], [3]]),
+            binding_divisor=jnp.int32([[8], [8]]),
+            binding_move_id=jnp.int32([[20], [35]]),
+        ),
+        residuals=volatile.residuals.replace(salt_cure=jnp.int32([[1], [1]])),
+    ))
+    result = run_hp_residual_group(state, jnp.int32([1, 0]), ResidualHPGroup.AFTER_BINDING_TICK)
+    events = result.events.unpack()
+    assert int(events.count) == 4
+    assert jnp.all(events.kind[:4] == EventKind.HP)
+    assert jnp.array_equal(events.target[:4], jnp.int32([1, 1, 0, 0]))
+    assert jnp.array_equal(events.move[:4], jnp.int32([35, 864, 20, 864]))
 
 
 def test_healing_residuals_independent_of_source_and_passable(neutral_type):

@@ -8,7 +8,7 @@ import jax.numpy as jnp
 from jax import lax
 from jumanji import specs
 from jumanji.env import Environment
-from jumanji.types import TimeStep, restart, termination, transition, truncation
+from jumanji.types import StepType, TimeStep, restart, transition
 
 from ninjax.ability_rules import mycelium_might_applies
 from ninjax.battle.actions import decode_action, step_action
@@ -53,8 +53,8 @@ def _keep_episode(x):
 def _preview_timestep(*, valid_selection, choose, state, self):
     """Build the preview transition and report an invalid lead selection."""
     state = lax.cond(valid_selection, choose, _keep_episode, state)
-    extras = {**self._extras(state), "invalid_action": ~valid_selection}
-    return state, transition(jnp.zeros(2), self.observe(state), shape=(2,), extras=extras)
+    observation, extras = self._observation_and_extras(state, invalid_action=~valid_selection)
+    return state, transition(jnp.zeros(2), observation, shape=(2,), extras=extras)
 
 
 def _step_encoded_actions(*, self, state, action):
@@ -71,28 +71,6 @@ def _advance_accepted_actions(current, chosen, *, self):
 def _keep_rejected_episode(current, _):
     """Preserve the episode and its events when an action is rejected."""
     return current
-
-
-def _terminal_timestep(*, reward, obs, extras):
-    """Report the final observation and reward for a defeated team."""
-    return termination(reward, obs, shape=(2,), extras=extras)
-
-
-def _timeout_timestep(*, reward, obs, extras):
-    """Report a truncated draw when the turn limit is reached."""
-    return truncation(reward, obs, shape=(2,), extras=extras)
-
-
-def _continuing_timestep(*, reward, obs, extras):
-    """Report the observation and masks for the next decision."""
-    return transition(reward, obs, shape=(2,), extras=extras)
-
-
-def _nonterminal_timestep(*, timeout, reward, extras, obs):
-    """Choose a timeout draw or ordinary nonterminal transition."""
-    return lax.cond(timeout,
-                    partial(_timeout_timestep, reward=reward, obs=obs, extras=extras),
-                    partial(_continuing_timestep, reward=reward, obs=obs, extras=extras))
 
 
 class Battle(Environment):
@@ -134,7 +112,7 @@ class Battle(Environment):
         return observation_spec()
 
     def observe(self, state):
-        """Observe."""
+        """Build the current player-relative observation."""
         return observe(self, state)
 
     @cached_property
@@ -147,21 +125,38 @@ class Battle(Environment):
         """Discount spec."""
         return specs.BoundedArray((2,), jnp.dtype("float32"), 0., 1., "discount")
 
-    def _extras(self, state):
-        """Extras."""
-        return {"acting_player_mask": state.acting_player_mask,
-                "legal_action_mask": self.legal_action_mask(state), "phase": state.phase,
-                "tera_action_mask": self.tera_action_mask(state),
-                "invalid_action": jnp.bool_(False)}
+    def _decision_masks(self, state):
+        """Share restrictions and action masks for one decision."""
+        restrictions = active_restriction_mask(state.battle)
+        legal = self._legal_action_mask(state, restrictions)
+        return legal, self._tera_action_mask(state, legal), restrictions
+
+    def _observation_and_extras(self, state, *, invalid_action=False):
+        """Build observation and extras from the same decision masks."""
+        observation = self.observe(state)
+        extras = {"acting_player_mask": state.acting_player_mask,
+                  "legal_action_mask": observation.decision.legal_actions, "phase": state.phase,
+                  "tera_action_mask": observation.decision.tera_actions,
+                  "invalid_action": jnp.asarray(invalid_action)}
+        return observation, extras
 
     def tera_action_mask(self, state):
         """Return (2, 15) legal attack columns that can request Tera."""
-        mask = self.legal_action_mask(state)
+        return self._tera_action_mask(state, self.legal_action_mask(state))
+
+    @staticmethod
+    def _tera_action_mask(state, legal):
+        """Apply Tera eligibility to an existing legal-action mask."""
         attack = jnp.arange(15)[None, :] < 5
-        return mask & attack & tera_eligible(state.battle)[:, None] & (state.phase == Phase.TURN)
+        return legal & attack & tera_eligible(state.battle)[:, None] & (state.phase == Phase.TURN)
 
     def legal_action_mask(self, state):
         """Mask moves and switches for the phase, including represented trapping."""
+        return self._legal_action_mask(state, active_restriction_mask(state.battle))
+
+    @staticmethod
+    def _legal_action_mask(state, restrictions):
+        """Build the legal-action mask using the current active restrictions."""
         battle = state.battle
         alive = (battle.team.current_hp[..., 0] > 0) & state.selected
         switches = alive & (jnp.arange(6)[None, :] != battle.active_index)
@@ -171,7 +166,7 @@ class Battle(Environment):
         categories = battle.active_move_field('move_type')[..., 0]
         moves = (battle.active_move_field('current_pp')[..., 0] > 0) & ~battle.active_move_field('disabled')[..., 0]
 
-        moves &= active_restriction_mask(battle)
+        moves &= restrictions
 
         choice = is_choice_item(items)
         lock = battle.volatile_status.restrictions.choice_lock[:, 0]
@@ -211,7 +206,8 @@ class Battle(Environment):
         state = state.replace(phase=jnp.int32(Phase.TEAM_SELECTION if self.params.team_preview else Phase.TURN))
         if not self.params.team_preview:
             state = self._activate_entry_abilities(state)
-        return state, restart(self.observe(state), shape=(2,), extras=self._extras(state))
+        observation, extras = self._observation_and_extras(state)
+        return state, restart(observation, shape=(2,), extras=extras)
 
     def _activate_entry_abilities(self, state):
         """Resolve initial abilities in speed order, including team preview starts."""
@@ -246,12 +242,12 @@ class Battle(Environment):
     def _step_battle_action(self, state, action):
         """Validate typed actions and execute an ordinary battle decision."""
         encoded = action.encode()
-        mask = self.legal_action_mask(state)
+        legal, tera, _ = self._decision_masks(state)
+        chosen = (jnp.arange(2), jnp.clip(encoded, 0, 14))
         valid = (state.phase != Phase.TEAM_SELECTION) & (encoded >= 0) & (encoded < 15)
-        valid &= mask[jnp.arange(2), jnp.clip(encoded, 0, 14)]
+        valid &= legal[chosen]
         tera_requested = action.transformation == Transformation.TERA
-        tera_allowed = self.tera_action_mask(state)[jnp.arange(2), jnp.clip(encoded, 0, 14)]
-        valid &= ~tera_requested | tera_allowed
+        valid &= ~tera_requested | tera[chosen]
         valid = jnp.all(valid | ~state.acting_player_mask)
         advance = partial(_advance_accepted_actions, self=self)
         state = lax.cond(valid & (state.phase != Phase.TERMINAL), advance,
@@ -266,12 +262,11 @@ class Battle(Environment):
         reward = jnp.where(defeated, alive.astype(jnp.float32) - alive[::-1].astype(jnp.float32), 0.)
         reward = jnp.where(defeated & ~jnp.any(alive) & (state.battle.winner >= 0),
                            jnp.where(jnp.arange(2) == state.battle.winner, 1., -1.), reward)
-        obs = self.observe(state)
-        extras = self._extras(state)
-        extras["invalid_action"] = ~valid
-        timestep = lax.cond(defeated,
-            partial(_terminal_timestep, reward=reward, obs=obs, extras=extras),
-            partial(_nonterminal_timestep, timeout=timeout, reward=reward, extras=extras, obs=obs))
+        observation, extras = self._observation_and_extras(state, invalid_action=~valid)
+        # Only the step type and discount depend on the termination reason.
+        timestep = TimeStep(step_type=jnp.where(done, StepType.LAST, StepType.MID),
+                            reward=reward, discount=jnp.full((2,), ~defeated, dtype=float),
+                            observation=observation, extras=extras)
         return state, timestep
 
     def _advance(self, state, actions):

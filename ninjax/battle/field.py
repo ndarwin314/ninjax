@@ -6,9 +6,9 @@ import jax.numpy as jnp
 from jax import lax, random
 
 from ninjax.battle.residuals import (
-    ResidualHPPhase,
+    ResidualHPGroup,
     residual_speed_order,
-    run_hp_residuals,
+    run_hp_residual_group,
     leftovers,
     residual_abilities,
     residual_orbs,
@@ -67,7 +67,7 @@ def _late_residuals(key, state, order):
     key, state = step_moody(key, state, order)
     key, state = residual_abilities(key, state, status_cures=False, order=order)
     key, state = run_berry_abilities(key, state, order)
-    state = run_hp_residuals(state, (ResidualHPPhase.BAD_DREAMS,), order)
+    state = run_hp_residual_group(state, order, ResidualHPGroup.AFTER_BERRY_ABILITIES)
     return lax.cond(state.winner < 0, _finish_residual_items,
                     _skip_ordered_group, key, state, order)
 
@@ -97,12 +97,10 @@ def step_field(
     new_terrain = jnp.where(terrain_duration > 0, state.terrain.terrain, 0)
 
     key, state = step_side_conditions(key, state)
-    state = run_hp_residuals(state, (ResidualHPPhase.WEATHER, ResidualHPPhase.WISH, ResidualHPPhase.GRASSY_TERRAIN), order)
+    state = run_hp_residual_group(state, order, ResidualHPGroup.BEFORE_CURES)
     key, state = lax.cond(state.winner < 0, _before_status, _skip_ordered_group, key, state, order)
-    phase = ResidualHPPhase
-    state = run_hp_residuals(state, (phase.AQUA_RING, phase.INGRAIN, phase.LEECH_SEED,
-                                    phase.POISON, phase.BURN, phase.CURSE), order)
-    state = run_hp_residuals(tick_binding(state), (phase.BINDING_AND_SALT,), order)
+    state = run_hp_residual_group(state, order, ResidualHPGroup.AFTER_CURES)
+    state = run_hp_residual_group(tick_binding(state), order, ResidualHPGroup.AFTER_BINDING_TICK)
     state = lax.cond(state.winner < 0, tick_syrup_bomb, _keep_hit_restrictions, state, order)
     state = lax.cond(state.winner < 0, tick_hit_restrictions, _keep_hit_restrictions, state, order)
     key, state = lax.cond(state.winner < 0, tick_yawn, _skip_ordered_group, key, state, order)

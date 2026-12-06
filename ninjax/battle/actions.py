@@ -68,7 +68,7 @@ def _keep_key_state(k, b):
 
 def _execute_switch_callback(k, s, *, player_index, action):
     """Execute the selected switch without a transformation."""
-    return step_switch(k, s, player_index, action.index, False)
+    return _switch_before_checkpoint(k, s, player_index, action.index)
 
 
 def _spend_recharge_callback(k, s, *, player_index):
@@ -78,7 +78,12 @@ def _spend_recharge_callback(k, s, *, player_index):
 
 def _execute_move_callback(k, s, *, player_index, action, release):
     """Attempt the selected move or release using the shared move pipeline."""
-    return step_move(k, s, player_index, action.index, False, release)
+    return _move_before_checkpoint(k, s, player_index, action.index, False, release)
+
+
+def _action_checkpoint(key, state):
+    """Resolve pending faints and ability cures after a move or switch."""
+    return key, update_ability_cures(resolve_faints(state))
 
 
 def decode_action(action):
@@ -102,6 +107,12 @@ def step_move(
     index: int | jax.Array,
     is_tera: bool | jax.Array, continued=False) -> tuple[jax.Array, BattleState]:
     """Resolve one move action through the post-move faint and ability updates."""
+    key, state = _move_before_checkpoint(key, state, player_idx, index, is_tera, continued)
+    return _action_checkpoint(key, state)
+
+
+def _move_before_checkpoint(key, state, player_idx, index, is_tera, continued=False):
+    """Resolve a move up to the faint and ability-cure checkpoint."""
     struggle = ~jnp.asarray(continued) & (index == 4)
     key, state, index, restriction_blocked = lax.cond(struggle,
         _prepare_struggle_action,
@@ -140,7 +151,7 @@ def step_move(
         ((caller == 118) | (caller == 383)) & (v.called_move.called_move_id[player_idx, 0] != 0))
     failed &= ~((~struggle & ~jnp.asarray(continued) & ~is_interrupted) & called)
     state = state.replace(volatile_status=v.replace(move_history=v.move_history.replace(move_result=v.move_history.move_result.at[player_idx, 0].set(jnp.where(failed, MoveResult.FAILED, MoveResult.SUCCEEDED)))))
-    return key, update_ability_cures(resolve_faints(state))
+    return key, state
 
 
 def _prepare_struggle_action(key, state, player, unused_index):
@@ -209,13 +220,17 @@ def step_switch(
     index: int | jax.Array,
     is_tera: bool | jax.Array
 ) -> tuple[jax.Array, BattleState]:
-    # switch needs to access the battle state because opponent switching triggers annoying things
-    # TODO: add an opponent switched field somewhere for stakeout + analytic
     """Advance the action key and execute the selected switch with a separate key."""
+    key, state = _switch_before_checkpoint(key, state, player_index, index)
+    return _action_checkpoint(key, state)
+
+
+def _switch_before_checkpoint(key, state, player_index, index):
+    """Execute a switch up to the faint and ability-cure checkpoint."""
     key, switch_key = random.split(key)
     transfer = state.switch_transfer[player_index]
     state = state.replace(switch_transfer=state.switch_transfer.at[player_index].set(0))
-    return key, update_ability_cures(resolve_faints(swap_out(switch_key, state, player_index, index, transfer)))
+    return key, swap_out(switch_key, state, player_index, index, transfer)
 
 
 def step_action(
@@ -259,10 +274,12 @@ def _ordinary_action(key, state, action, player_index, *, switch_committed=False
          switching,
          continued & v.continuation.recharging[player_index, 0]),
         (0, 1, 2), default=3)
-    return lax.switch(branch,
+    key, state = lax.switch(branch,
         (partial(_execute_move_callback, player_index=player_index, action=action, release=release),
          partial(_execute_switch_callback, player_index=player_index, action=action),
          partial(_spend_recharge_callback, player_index=player_index), _keep_key_state), key, state)
+    # Recharge, no-op and blocked switches did not reach this checkpoint.
+    return lax.cond(branch < 2, _action_checkpoint, _keep_key_state, key, state)
 
 
 def step_continued(key, state, player):

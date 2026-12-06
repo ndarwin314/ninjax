@@ -1,2 +1,15 @@
 # Local compiler dumps and profiler traces can be hundreds of megabytes.
 .profiling/
+.idea/
+.idea/**
+/.codex/
+/.aws/
+/.agents/
+/.agents/**
+/.codex/**
+/docs/compilation/
+/docs/compilation/**
+/tools/
+/tools/**
+**/__pycache__/**
+**/__pycache__/
