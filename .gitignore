@@ -9,7 +9,5 @@
 /.codex/**
 /docs/compilation/
 /docs/compilation/**
-/tools/
-/tools/**
 **/__pycache__/**
 **/__pycache_

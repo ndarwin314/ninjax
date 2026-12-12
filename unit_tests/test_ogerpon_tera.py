@@ -11,6 +11,7 @@ from ninjax.enums.moves import MoveType
 from ninjax.enums.pokemon import FormEnum as F, StatEnum, Type
 from ninjax.moves.properties import effective_move
 from ninjax.moves.routing import prepare_hit_move
+from ninjax.records.events import Cause, EventKind
 from ninjax.side.updates import add_boosts, update_active_fields
 from ninjax.teams.construction import make_move
 from unit_tests.test_battle import neutral_type
@@ -64,6 +65,13 @@ def test_terapagos_enters_stellar_and_changes_starstorm(neutral_type):
     assert state.ability[0, 0] == A.TERAFORM_ZERO
     assert state.weather.weather == WeatherEnum.NONE
     assert state.terrain.terrain == TerrainEnum.NONE
+    events = state.events.unpack()
+    field = events.valid & ((events.kind == EventKind.WEATHER) | (events.kind == EventKind.TERRAIN))
+    assert events.kind[field].tolist() == [EventKind.WEATHER, EventKind.TERRAIN]
+    assert events.before[field].tolist() == [WeatherEnum.RAIN, TerrainEnum.GRASSY]
+    assert events.after[field].tolist() == [WeatherEnum.NONE, TerrainEnum.NONE]
+    assert events.source[field].tolist() == [0, 0]
+    assert events.cause[field].tolist() == [Cause.OTHER, Cause.OTHER]
     assert state.active_field('current_hp', 0)[0] - previous_hp == state.active_stats(0)[0] - previous_max
     assert jnp.array_equal(state.effective_types(0), jnp.array([Type.NORMAL, Type.NONE]))
     state = add_boosts(state, 0, StatEnum.ATTACK, 6)
