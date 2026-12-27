@@ -1,0 +1,10 @@
+-r requirements.txt
+# Match the JAX version used in the previous CUDA staged-step measurements.
+jax[cuda13]==0.12.1
+flax==0.12.12
+pettingzoo==1.27.0
+jumanji==1.1.2
+chex==0.1.92
+numpy==2.5.4
+orjson==3.13.0
+pytest==9.2.0
