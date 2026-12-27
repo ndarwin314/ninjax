@@ -320,9 +320,9 @@ def compute_base_damage(
         attacker_status,
         defender_status,
         flash_fire_boosted=False,
-        *, offensive_modifier=4096, defensive_modifier=4096, stakeout_boost=False,
+        *, offensive_modifier=4096, defensive_modifier=4096, stakeout_boost=False, scalar_stats=False,
 ) -> Array:
-    """Select the stage-adjusted stats and apply each stat's complete chain."""
+    """Apply modifier chains to stat vectors or preselected single-stat arrays."""
     offense = _chain_offensive_ability(offensive_modifier, attacker_ability,
         defender_ability, move, hp_percent, attacker_status, flash_fire_boosted)
     # The pinned ModifyAtk/ModifySpA event uses move category even when the
@@ -346,8 +346,10 @@ def compute_base_damage(
     offense = chain_modifier(offense, 3072,
         (tablets & (move.move_type == MoveType.PHYSICAL)) |
         (vessel & (move.move_type == MoveType.SPECIAL)) | body_press)
-    offensive_stat = jnp.maximum(1, apply_modifier(attacker_stats[move.offensive_stat], offense))
-    defensive_stat = jnp.maximum(1, apply_modifier(defender_stats[move.defensive_stat], defense))
+    selected_attack = attacker_stats if scalar_stats else attacker_stats[move.offensive_stat]
+    selected_defense = defender_stats if scalar_stats else defender_stats[move.defensive_stat]
+    offensive_stat = jnp.maximum(1, apply_modifier(selected_attack, offense))
+    defensive_stat = jnp.maximum(1, apply_modifier(selected_defense, defense))
 
     level_factor = jnp.floor(2 * level / 5) + 2
     base_damage = jnp.floor(jnp.floor(level_factor * power * offensive_stat / defensive_stat) / 50) + 2

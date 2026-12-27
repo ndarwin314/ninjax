@@ -1,7 +1,13 @@
 """Experimental grouped append for staged condition-event benchmarks."""
+from contextlib import contextmanager
+from unittest.mock import patch
+
 import jax
 import jax.numpy as jnp
 
+from ninjax.battle import scheduler, terastallization
+from tools import benchmark_staged_step as bench
+from tools import staged_rare_gates as rare
 from ninjax.records.events import (
     CAPACITY,
     EventKind,
@@ -52,3 +58,14 @@ def _append_condition_changes(events, active_index, illusion_slot, context, befo
     rows = _event_data(kinds, context.source, targets, slots, details,
                        context.cause, context.move_id, before, after, 0)
     return _append_changed_rows(events, rows, apparent, before != after)
+
+
+@contextmanager
+def grouped_conditions():
+    """Patch the original and cloned scheduler callbacks only during lowering."""
+    append = capture_conditions_from_values
+    with (patch.object(scheduler, "capture_conditions_from_values", append),
+          patch.object(terastallization, "capture_conditions_from_values", append),
+          patch.dict(bench.complete_queued.__globals__, capture_conditions_from_values=append),
+          patch.dict(rare._FAST_FINISH_TURN.__globals__, capture_conditions_from_values=append)):
+        yield

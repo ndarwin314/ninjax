@@ -2,6 +2,7 @@
 from dataclasses import field
 from functools import partial
 from math import prod
+import os
 import warnings
 
 import jax
@@ -17,6 +18,7 @@ from ninjax.enums.items import ItemEnum
 from ninjax.enums.moves import LockedMoveKind
 from ninjax.enums.pokemon import FormEnum, StatEnum, Status, Type
 from ninjax.item_rules import ability_shield_active, item_is_suppressed, plate_type
+from ninjax.moves.catalogue import MoveSlots
 from ninjax.pokemon import Pokemon
 from ninjax.records.battle_history import DamageHistory
 from ninjax.records.delayed import DelayedAttacks
@@ -396,9 +398,9 @@ class BattleState(struct.PyTreeNode):
     """
     team: Pokemon
     # Original move banks of the two active slots while their moves are copied.
-    original_moves: Array | None = None
-    last_executed_move: Array | None = None
-    called_continuations: Array | None = None
+    original_moves: Array | MoveSlots | None = None
+    last_executed_move: Array | MoveSlots | None = None
+    called_continuations: Array | MoveSlots | None = None
     hazards: Hazards = field(default_factory=Hazards)
     side_conditions: SideConditions = field(default_factory=SideConditions)
     side_protection: SideProtection = field(default_factory=SideProtection)
@@ -466,14 +468,25 @@ class BattleState(struct.PyTreeNode):
 
     def __post_init__(self):
         """Allocate shape-compatible backup banks for temporary moves."""
+        if isinstance(self.team.moves, MoveSlots):
+            for name, shape in (('original_moves', (2, 4)), ('last_executed_move', ()),
+                                ('called_continuations', (2,))):
+                record = getattr(self, name)
+                if record is None:
+                    object.__setattr__(self, name, self.team.moves.zeros(shape))
+                elif not isinstance(record, MoveSlots) or record.catalogue != self.team.moves.catalogue:
+                    raise ValueError('Live moves and snapshots must share one catalogue')
+            return
         if self.original_moves is None:
             # One buffer keeps this backup out of the per-move PyTree leaf count.
-            width = sum(prod(leaf.shape[2:]) for leaf in jax.tree.leaves(self.team.moves))
-            object.__setattr__(self, 'original_moves', jnp.zeros((2, width), jnp.int32))
+            compact = os.environ.get('NINJAX_COMPACT_SAVED_MOVES') == '1'
+            width = sum(prod(leaf.shape[2:]) * (leaf.dtype.itemsize if compact else 1)
+                        for leaf in jax.tree.leaves(self.team.moves))
+            object.__setattr__(self, 'original_moves', jnp.zeros((2, width), jnp.uint8 if compact else jnp.int32))
         if self.last_executed_move is None:
-            object.__setattr__(self, 'last_executed_move', jnp.zeros(self.original_moves.shape[-1] // 4, jnp.int32))
+            object.__setattr__(self, 'last_executed_move', jnp.zeros(self.original_moves.shape[-1] // 4, self.original_moves.dtype))
         if self.called_continuations is None:
-            object.__setattr__(self, 'called_continuations', jnp.zeros((2, self.last_executed_move.size), jnp.int32))
+            object.__setattr__(self, 'called_continuations', jnp.zeros((2, self.last_executed_move.size), self.last_executed_move.dtype))
 
     def __getitem__(self, idx):
         """Select side-indexed fields while retaining shared field values (deprecated).
@@ -534,13 +547,25 @@ class BattleState(struct.PyTreeNode):
 
     def active_move_field(self, name, player=None):
         """Read a stored move field for the requested active bank or both banks."""
+        if isinstance(self.team.moves, MoveSlots):
+            sides = jnp.arange(2) if player is None else player
+            return self.team.moves[sides, self.active_index[sides, 0]].field(name)
         field = getattr(self.team.moves, name)
         if player is None:
             return field[jnp.arange(2), self.active_index[:, 0]]
         return field[player, self.active_index[player, 0]]
 
     def active_moves(self, player, move_index=None):
-        """Read the active move bank or one move directly from the team."""
+        """Resolve only the selected active bank or move for battle mechanics."""
+        return self.resolve_move(self.active_move_slots(player, move_index))
+
+    @staticmethod
+    def resolve_move(slots):
+        """Read definitions without changing the live or historical record."""
+        return slots.resolve() if isinstance(slots, MoveSlots) else slots
+
+    def active_move_slots(self, player, move_index=None):
+        """Read stored rows for copying, remembering or restoring a move."""
         slot = self.active_index[player, 0]
         if move_index is None:
             return self.team.moves[player, slot]

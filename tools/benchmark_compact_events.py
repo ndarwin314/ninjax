@@ -1,4 +1,4 @@
-"""Compare compact dispatch and grouped condition events at batch width eight."""
+"""Compare compact dispatch and grouped condition events at a chosen batch width."""
 import argparse
 from functools import partial
 import os
@@ -7,13 +7,11 @@ import resource
 import sys
 from threading import Thread
 from time import perf_counter
-from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 if os.environ.get("NINJAX_ROCM_SITE"):
     sys.path.append(os.environ["NINJAX_ROCM_SITE"])
 
-from ninjax.battle import scheduler, terastallization
 from ninjax.enums.field import Weather, WeatherEnum
 from ninjax.records.events import Cause, EventKind
 from tools import benchmark_finalizer_fusion as directed
@@ -26,7 +24,6 @@ from tools import staged_action_gate_candidates as actions
 from tools import staged_condition_event_candidate as conditions
 from tools import staged_field_gate_candidate as field
 from tools import staged_prepare_gate_candidate as prepare
-from tools import staged_rare_gates as rare
 from tools import staged_setup_mask_candidate as setup
 
 jax = bench.jax
@@ -42,6 +39,9 @@ def arguments():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("build", "replay", "oracle"))
     parser.add_argument("--buffers", choices=("off", "on"), required=True)
+    parser.add_argument("--width", type=int, default=8, help="Actual vmap batch size")
+    parser.add_argument("--rss-limit-mib", type=int, default=7000,
+                        help="Host memory guard, or zero to disable")
     parser.add_argument("--stage", choices=("dispatch_other", *EVENT_STAGES))
     parser.add_argument("--variant", nargs="+", choices=("dispatch", "events", "both"), default=["dispatch"])
     parser.add_argument("--rounds", default=7, type=int)
@@ -49,10 +49,12 @@ def arguments():
     parser.add_argument("--fixtures", nargs="+", choices=(*matrix.FIXTURES, "instruct", "conditions"),
                         default=(*matrix.FIXTURES, "instruct", "conditions"))
     args = parser.parse_args()
+    if args.width <= 0 or args.rss_limit_mib < 0:
+        parser.error("Width must be positive and RSS limit must be nonnegative")
     if (args.mode == "build") != (args.stage is not None):
         parser.error("build requires --stage")
-    args.label = f"{args.buffers}-8"
-    args.width = args.batch_size = 8
+    args.label = f"{args.buffers}-{args.width}"
+    args.batch_size = args.width
     args.workload, args.mapping, args.target = "mixed", "vmap", "step"
     args.previous = matrix.PREVIOUS / args.label
     args.archive = args.previous / "stages"
@@ -91,12 +93,7 @@ def lower(stage, values, tree):
     """Lower the candidate at the same boundary and with the same gates."""
     if stage == "dispatch_other":
         return actions.lower_compact_dispatch(values, tree), actions.compact_adapter(tree)
-    append = conditions.capture_conditions_from_values
-    # The staged retirement and delayed-finish callbacks capture separate globals.
-    with (patch.object(scheduler, "capture_conditions_from_values", append),
-          patch.object(terastallization, "capture_conditions_from_values", append),
-          patch.dict(bench.complete_queued.__globals__, capture_conditions_from_values=append),
-          patch.dict(rare._FAST_FINISH_TURN.__globals__, capture_conditions_from_values=append)):
+    with conditions.grouped_conditions():
         return lower_event_stage(stage, values, tree)
 
 
@@ -171,7 +168,7 @@ def check_conditions(result, output_tree):
     field_expiry = (events.valid & (events.kind == EventKind.CONDITION) &
                     (events.detail == 11) & (events.cause == Cause.FIELD) &
                     (events.before == 1) & (events.after == 0))
-    expected = bench.np.tile([detail for _, detail in CONDITION_ACTIONS], 2)
+    expected = bench.np.resize([detail for _, detail in CONDITION_ACTIONS], events.valid.shape[0])
     action_conditions = (events.valid & (events.kind == EventKind.CONDITION) &
                          (events.source == 0) & (events.detail == expected[:, None]))
     weather = (events.valid & (events.kind == EventKind.WEATHER) & (events.source == 1) &
@@ -185,13 +182,18 @@ def replay_inputs(args, archive, cpu, gpu):
     """Use the same portable, device-resident inputs for each paired replay."""
     if archive.exists():
         stored, carry_tree, setup_tree = saved.read_pickle(archive)
+        for label, values in stored.items():
+            if any(value.shape[0] != args.width for value, _ in values):
+                raise ValueError(f"Incompatible replay inputs for {label}: expected width {args.width}")
         return {label: optim.unpack_device_leaves(values, gpu)
                 for label, values in stored.items()}, carry_tree, setup_tree
     fixture_args = argparse.Namespace(**(vars(args) | {"fixtures": matrix.FIXTURES}))
     batches, carry_tree, setup_tree, _ = matrix.make_fixtures(fixture_args, cpu, gpu)
     batches["instruct"] = directed.instruct_batch(args, cpu, gpu)
     with jax.default_device(cpu):
-        batches["conditions"] = jax.device_put(bench.stack(conditions_cases(args, cpu) * 2), gpu)
+        cases = conditions_cases(args, cpu)
+        batches["conditions"] = jax.device_put(
+            bench.repeat_lanes(bench.stack(cases), args.width, len(cases)), gpu)
     values = {label: tuple(jax.tree.leaves(batch)) for label, batch in batches.items()}
     stored = {label: optim.pack_device_leaves(leaves) for label, leaves in values.items()}
     saved.write_pickle(archive, (stored, carry_tree, setup_tree))
@@ -200,7 +202,9 @@ def replay_inputs(args, archive, cpu, gpu):
 
 def replay(args, report, path, metadata, gpu, cpu):
     """Load shared stages once and run one paired comparison per variant."""
-    batches, carry_tree, setup_tree = replay_inputs(args, path.parent.parent / "replay-inputs.pickle", cpu, gpu)
+    inputs = path.parent.parent / ("replay-inputs.pickle" if args.width == 8
+                                  else f"replay-inputs-{args.width}.pickle")
+    batches, carry_tree, setup_tree = replay_inputs(args, inputs, cpu, gpu)
     bench.clean_frontend()
     bench._report(report, path, "fixtures_ready")
     original, previous, output_tree = matrix.previous_schedules(args, gpu, metadata)
@@ -255,6 +259,8 @@ def replay_variant(args, report, path, variant, batches, carry_tree, setup_tree,
                 raise AssertionError("Every directed condition action must be accepted")
             row["action_condition_events"] = check_conditions(result, output_tree)
             scalar_expected = saved.read_pickle(path.parent.parent / "conditions-reference.pickle")
+            scalar_expected = tuple(leaf[bench.np.arange(args.width) % leaf.shape[0]]
+                                    for leaf in scalar_expected)
             row["scalar_reference"] = moves.check_leaves(result, scalar_expected)
         row["parity"] = moves.check_leaves(first_calls[variant](), expected)
         if index == 0:
@@ -287,10 +293,11 @@ def main():
         raise ValueError("The requested command-buffer mode does not match XLA_FLAGS")
     report = {"mode": args.mode, "variant": args.stage or tuple(args.variant), "width": args.width,
               "buffers": args.buffers, "xla_flags": flags, "cache_enabled": False,
-              "rss_limit_mib": 7000, "parity": {}, "cases": {},
+              "rss_limit_mib": args.rss_limit_mib, "parity": {}, "cases": {},
               "cpu_affinity": sorted(os.sched_getaffinity(0))}
     bench._report(report, path, "starting")
-    Thread(target=bench._watch_rss, args=(7000, report, path), daemon=True).start()
+    if args.rss_limit_mib:
+        Thread(target=bench._watch_rss, args=(args.rss_limit_mib, report, path), daemon=True).start()
     Thread(target=bench.watch_stage_progress, args=(report, path), daemon=True).start()
     cpu = jax.devices("cpu")[0]
     if args.mode == "oracle":

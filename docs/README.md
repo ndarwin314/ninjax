@@ -2,11 +2,19 @@
 
 | Guide | Use it to find |
 | --- | --- |
+| [GPU optimization handoff](gpu-handoff.md) | Start here for measured results, next experiments, Runpod workflow and local evidence |
 | [Requirements](requirements.md) | Battle contract, supported scope, and validation expectations |
 | [Architecture](architecture.md) | Entry points, state ownership, and component documentation |
 | [Tasks](tasks.md) | Prioritized mechanics and validation work |
 | [Compilation results](compilation/README.md) | Historical measurements, raw JSON reports, and reproduction commands |
 | [Execution benchmark](compilation/execution.md) | GPU throughput, utilization, and branch measurements |
+| [CUDA width sweep](cuda-width-sweep.md) | Reusable test image and staged step throughput across batch widths |
+| [Runpod test preparation](runpod-test-preparation.md) | Package and verify a test batch, run it on a GPU pod, retrieve results and confirm shutdown |
+| [Phase 5 experiments](phase-five.md) | Realistic rollout profiling, sustained throughput, refill and tail experiments |
+| [GPU optimization plan](optimization-plans.md) | Phases 6A–7, experiment priorities, measurement protocol and acceptance criteria |
+| [Phase 6A experiments](phase-six-a.md) | Matched damage replay, secondary screens, and continuous validation |
+| [Phase 6C experiments](phase-six-c.md) | State compaction variants, parity checks and results |
+| [Shared move catalogue audit](shared-move-catalogue.md) | Opt-in implementation, measured savings, field lifetimes and compatibility risks |
 | [ROCm GPU access](rocm-gpu-access.md) | Diagnose device access and verify GPU execution |
 | [Staged step optimization targets](staged-step-optimization-targets.md) | Candidate stage merges, batch-wide gates, and replay checks |
 | [Staged gate audit and benchmark](staged-gate-matrix-results.md) | Gate screening, selection, and combined GPU replay |

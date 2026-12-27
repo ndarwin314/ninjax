@@ -17,6 +17,7 @@ from ninjax.enums.abilities import AbilityEnum
 from ninjax.knowledge import remember_ability
 from ninjax.moves.properties import effective_priority
 from ninjax.moves.execution import continuation_move, continuation_slot
+from ninjax.moves.catalogue import MoveSlots
 from ninjax.records.events import Cause, EventKind, capture_conditions_from_values, condition_values, emit
 from ninjax.records.hits import HitOutcome
 from ninjax.enums.pokemon import Status
@@ -197,8 +198,10 @@ def _execute_queued_action(current):
                 volatile.continuation.recharging[player, 0])
     # Install the copied payload into an action-local slot. The original slot
     # is restored after dispatch, including when the copied move is interrupted.
-    original = battle_with_context.active_moves(player, chosen.index)
-    copied = _unpack_bank(battle_with_context.last_executed_move, original)
+    compact = isinstance(battle_with_context.team.moves, MoveSlots)
+    original = battle_with_context.active_move_slots(player, chosen.index)
+    copied = (battle_with_context.last_executed_move if compact
+              else _unpack_bank(battle_with_context.last_executed_move, original))
     moves = jax.tree.map(partial(_dance_move_slot, player=player, slot=bound_slot,
                                  index=chosen.index, enabled=dancing),
                          battle_with_context.team.moves, copied)
@@ -243,7 +246,8 @@ def _execute_queued_action(current):
         battle.hit_results[0].outcome != HitOutcome.PROTECTED)
     move_id = jnp.where(v.called_move.called_move_id[player, 0] != 0,
                         v.called_move.called_move_id[player, 0], v.move_history.last_move_id[player, 0])
-    executed = _unpack_bank(battle.last_executed_move, original)
+    executed = (battle.last_executed_move if isinstance(battle.last_executed_move, MoveSlots)
+                else _unpack_bank(battle.last_executed_move, original))
     move_id = jnp.where(dancing, executed.identifier[0], move_id)
     dancer = 1 - player
     dance = (succeeded & ~dancing & ((executed.move_flags[0] & MoveFlags.DANCE) != 0) &

@@ -5,6 +5,7 @@ import jax.numpy as jnp
 
 from ninjax.calculations.stats import StatTable
 from ninjax.enums.pokemon import Status, Type
+from ninjax.moves.catalogue import MoveSlots
 from ninjax.moves.model import Move
 from ninjax.tree import ArrayTree, broadcast_tree, is_tree_placeholder
 
@@ -16,7 +17,7 @@ class Pokemon(ArrayTree):
     derives eligibility from the default species form, while 0 and 1 override it.
     """
     type_list: jax.Array
-    moves: Move
+    moves: Move | MoveSlots
     base_types: jax.Array = None
     species: jax.Array = field(default_factory=lambda: jnp.int32([0]))
     # Form identity is independent of species number and mutable typing.

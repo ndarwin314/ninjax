@@ -50,7 +50,9 @@ def arguments():
     """Choose the snapshot, candidate or full-replay phase."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("capture", "screen", "compare", "build", "combined"))
-    parser.add_argument("--width", type=int, choices=(4, 8, 16), required=True)
+    parser.add_argument("--width", type=int, required=True)
+    parser.add_argument("--rss-limit-mib", type=int, default=7000,
+                        help="Host memory guard, or zero to disable")
     parser.add_argument("--buffers", choices=("on", "off"), required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--rounds", type=int, default=7)
@@ -60,6 +62,8 @@ def arguments():
     parser.add_argument("--profile", action="store_true")
     parser.add_argument("--only", choices=("original", "previous", "combined"))
     args = parser.parse_args()
+    if args.width <= 0 or args.rss_limit_mib < 0:
+        parser.error("Width must be positive and RSS limit must be nonnegative")
     if args.mode == "combined" and not args.candidate:
         args.candidate = list(RETAINED)
     if args.queue is None:
@@ -68,13 +72,12 @@ def arguments():
     args.label = f"{args.buffers}-{args.width}"
     args.saved_off = args.label == "off-4"
     args.previous = PREVIOUS / args.label
-    if args.width == 4:
+    if args.width == 4 and not (args.previous / "stages/manifest.pickle").exists():
         args.archive = Path(".profiling/staged-optimizations/off-stages" if args.saved_off
                             else ".profiling/staged-runtime/vmap-stages")
     else:
+        args.saved_off = False
         args.archive = args.previous / "stages"
-    if args.mode in ("capture", "screen", "compare") and args.width != 8:
-        parser.error("Capture and screen real width-eight operands before expanding the matrix")
     if args.only and args.mode != "combined":
         parser.error("Use --only for a standalone full replay")
     return args
@@ -132,11 +135,10 @@ def make_fixtures(args, cpu, gpu):
             if label not in sources:
                 continue
             fixtures = sources[label]
-            lanes = []
-            for lane in range(args.width):
-                current, choices = fixtures[lane % len(fixtures)]
-                lanes.append((current.replace(key=jax.random.fold_in(current.key, lane)), choices))
-            batches[label] = jax.device_put(bench.stack(lanes), gpu)
+            batch = bench.repeat_lanes(bench.stack(fixtures), args.width, len(fixtures))
+            episode, choices = batch
+            keys = jax.vmap(jax.random.fold_in)(episode.key, jnp.arange(args.width, dtype=jnp.uint32))
+            batches[label] = jax.device_put((episode.replace(key=keys), choices), gpu)
         trees = []
         jax.eval_shape(partial(_validated_leaves, env=env, trees=trees), base[0])
     return batches, carry_tree, setup_tree, trees[0]
@@ -150,9 +152,19 @@ def previous_schedules(args, gpu, metadata):
     return schedules["control"], schedules["merge"], result_tree
 
 
-def stage_trees(prepare, carry, setup):
+def layout_manifest(args):
+    """Use the native stage layout, with the historical fallback for old archives."""
+    manifest = args.archive / "manifest.pickle"
+    if manifest.exists():
+        layout = saved.read_pickle(manifest)
+        if len(layout) == 5:
+            return layout
+    return saved.read_pickle(PREVIOUS / "off-8/stages/manifest.pickle")
+
+
+def stage_trees(args, prepare, carry, setup):
     """Map candidate stage names to their existing flattened input tree."""
-    (*_, adapters) = saved.read_pickle(PREVIOUS / "off-8/stages/manifest.pickle")
+    (*_, adapters) = layout_manifest(args)
     route = adapters["damage"][1]
     return {"prepare": prepare, "damage": route, "finalize_hit": route,
             "dispatch_other": setup, "finish": carry}
@@ -275,10 +287,13 @@ def candidate_module(args, name):
 
 
 def stage_control(args, stage, gpu, tree):
-    """Load a single original width-eight stage for isolated timing."""
+    """Load a single original stage with matching archive metadata."""
+    manifest = saved.read_pickle(args.archive / "manifest.pickle")
+    if len(manifest) != 5 or manifest[0] != bench.archive_metadata(gpu, args):
+        raise ValueError("The stage archive requires the original device and benchmark configuration")
     package = saved.read_pickle(args.archive / f"{stage}.pickle")
     execute = saved.load_package(package, gpu)
-    _, _, _, _, adapters = saved.read_pickle(args.archive / "manifest.pickle")
+    _, _, _, _, adapters = manifest
     if stage not in adapters:
         return execute
     kind, _ = adapters[stage]
@@ -326,7 +341,7 @@ def build_one(args, report, name, metadata, gpu):
     bench._report(report, args.output, name + "_compiled")
     execute = partial(adapter, executor)
     if stage == "setup_action":
-        _, _, _, setup_tree, _ = saved.read_pickle(PREVIOUS / "off-8/stages/manifest.pickle")
+        _, _, _, setup_tree, _ = layout_manifest(args)
         reference_setup = jax.jit(partial(setup_reference, tree, setup_tree=setup_tree,
                                           check_work=name == "setup_idle"))
         row["parity"] = {label: moves.check_leaves(execute(*values), bench.to_host(reference_setup(values)))
@@ -543,11 +558,12 @@ def main():
     if ("--xla_gpu_enable_command_buffer=" in flags.split()) != (args.buffers == "off"):
         raise ValueError("The requested command-buffer mode does not match XLA_FLAGS")
     report = {"width": args.width, "buffers": args.buffers, "mode": args.mode,
-              "xla_flags": flags, "cache_enabled": False, "rss_limit_mib": 7000,
+              "xla_flags": flags, "cache_enabled": False, "rss_limit_mib": args.rss_limit_mib,
               "stages": {}, "cases": {}, "candidates": args.candidate, "queue": args.queue,
               "cpu_affinity": sorted(os.sched_getaffinity(0))}
     bench._report(report, args.output, "starting")
-    Thread(target=bench._watch_rss, args=(7000, report, args.output), daemon=True).start()
+    if args.rss_limit_mib:
+        Thread(target=bench._watch_rss, args=(args.rss_limit_mib, report, args.output), daemon=True).start()
     Thread(target=bench.watch_stage_progress, args=(report, args.output), daemon=True).start()
     gpu, cpu = jax.devices("gpu")[0], jax.devices("cpu")[0]
     metadata = bench.archive_metadata(gpu, args)
@@ -569,7 +585,7 @@ def main():
             bench._report(report, args.output, "control_loaded")
             if args.mode == "capture":
                 capture(args, report, batches, control, previous, continuation, setup_tree,
-                        stage_trees(prepare_tree, carry_tree, setup_tree))
+                        stage_trees(args, prepare_tree, carry_tree, setup_tree))
             elif args.only:
                 schedule = (control if args.only == "original" else previous if args.only == "previous"
                             else combined_schedule(args, previous, metadata, gpu))

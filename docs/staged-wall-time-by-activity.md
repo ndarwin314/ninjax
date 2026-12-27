@@ -1,5 +1,58 @@
 # Width-eight wall time by activity
 
+## CUDA test configuration
+
+Use the compact-dispatch schedule with actual `vmap` width eight and default
+XLA flags for CUDA testing. Leave `XLA_FLAGS` unset and use `--buffers on`
+with the compact replay runner so it selects the matching CUDA archive. Use
+`JAX_PLATFORMS=cuda,cpu` and disable the persistent JAX compilation cache for
+benchmark runs.
+
+## CUDA mixed workload
+
+The RTX PRO 4000 Blackwell ran all eight lanes with JAX 0.12.1 at commit
+`c784739`. The compact schedule matched the saved control across all 401
+output leaves. Across 21 warmed, synchronized batches, uninstrumented
+median latency was 148.2 ms. The 21 interleaved batches with stage timers
+had a 147.6 ms median and a 153.6 ms mean.
+
+The table partitions mean host wall time per batch. Stage ranges sum
+repeated calls and include submission and blocking inside the call. The
+usual end-of-batch synchronization has its own row. GPU execution can
+overlap the host ranges.
+
+| Activity | Mean wall time (ms) | Share |
+| --- | ---: | ---: |
+| Validate decision | 1.26 | 0.8% |
+| Prepare turn or replacement | 5.91 | 3.8% |
+| Set up queued actions | 7.79 | 5.1% |
+| Move and continuation checks | 2.99 | 1.9% |
+| Move attempt and hit routing | 23.61 | 15.4% |
+| Damage and hit reactions | 42.56 | 27.7% |
+| Status routing | 3.97 | 2.6% |
+| Hit finalization | 8.87 | 5.8% |
+| Move finalization | 16.94 | 11.0% |
+| Switch, recharge, and checkpoint dispatch | 10.85 | 7.1% |
+| Retire queued actions | 10.31 | 6.7% |
+| Finish turn and resolve field effects | 6.80 | 4.4% |
+| Build observations and time step | 1.52 | 1.0% |
+| Final result wait | 4.49 | 2.9% |
+| Outside marked activities | 5.73 | 3.7% |
+| **Total** | **153.60** | **100%** |
+
+A separate CUPTI trace of three warmed batches averaged 244.9 ms per
+window. The union of recorded GPU activity covered 55.0 ms (22.5%), with
+189.8 ms outside recorded device intervals. Each window recorded 58,221
+kernels, including 58,173 with a CUDA graph node ID. Use the unprofiled
+sample for end-to-end latency because tracing lengthened the windows.
+
+The host samples, GPU activity summary, and Perfetto trace are under
+`/workspace/ninjax-cuda-c784739/` on the benchmark Pod. Their filenames are
+`cuda-mixed-wall-time.json`, `cuda-mixed-gpu-activity.json`, and
+`cuda-mixed-perfetto-trace.json.gz`.
+
+## Local ROCm results
+
 Compact dispatch ran the mixed workload in **366.4 ms per batch** with command
 buffers off and **824.3 ms** with them on. Damage was the largest marked
 activity in both mixed profiles. The largest activity changed to end-of-turn

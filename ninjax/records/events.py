@@ -1,13 +1,24 @@
 """Fixed-capacity, ordered transition events; no Python containers grow while tracing."""
 from functools import partial
 from enum import IntEnum
+import os
+
+import numpy as np
 
 import jax
 import jax.numpy as jnp
 from flax import struct
 
 
-CAPACITY = 128
+# Diagnostic-only process setting, fixed before JAX traces or fixtures are built.
+# Zero retains the normal layout while suppressing every event producer.
+_BENCH_CAPACITY = int(os.environ.get("NINJAX_BENCH_EVENT_CAPACITY", "128"))
+if _BENCH_CAPACITY not in (0, 16, 32, 40, 48, 64, 128):
+    raise ValueError("NINJAX_BENCH_EVENT_CAPACITY must be 0, 16, 32, 40, 48, 64, or 128")
+RECORD_EVENTS = _BENCH_CAPACITY != 0
+CAPACITY = _BENCH_CAPACITY or 128
+PACKED_EVENTS = os.environ.get("NINJAX_BENCH_PACKED_EVENTS", "0") == "1"
+STORAGE_COLUMNS = 6 if PACKED_EVENTS else 11
 
 class EventKind(IntEnum):
     """Eventkind."""
@@ -79,6 +90,30 @@ class TransitionEvents:
 
 INT_FIELDS = ('valid', 'kind', 'source', 'target', 'slot', 'detail', 'cause', 'move', 'before', 'after', 'hp_change')
 
+
+def _metadata_field(metadata, name, *, where=jnp.where):
+    """Decode enum and signed identity fields from packed metadata."""
+    shift, bits, signed = {"valid": (0, 1, False), "kind": (1, 5, False),
+                           "source": (6, 2, True), "target": (8, 2, True),
+                           "slot": (10, 4, True), "cause": (14, 5, False)}[name]
+    value = (metadata >> shift) & ((1 << bits) - 1)
+    return where(value >= (1 << (bits - 1)), value - (1 << bits), value) if signed else value
+
+
+def unpack_data(data):
+    """Expand host packed rows to canonical int32 columns for parity checks."""
+    data = np.asarray(data)
+    if data.shape[-1] == len(INT_FIELDS):
+        return data
+    if data.shape[-1] != 6:
+        raise ValueError("Unexpected event data layout")
+    metadata = data[..., 0]
+    identities = [_metadata_field(metadata, name, where=np.where) for name in INT_FIELDS[:5]]
+    cause = _metadata_field(metadata, "cause", where=np.where)
+    return np.stack((*identities, data[..., 1], cause, data[..., 2], data[..., 3],
+                     data[..., 4], data[..., 5]), axis=-1).astype(np.int32)
+
+
 @struct.dataclass
 class EventBuffer:
     """Compact ordered event rows with a fixed capacity and overflow tracking."""
@@ -93,7 +128,7 @@ class EventBuffer:
     @classmethod
     def empty(cls):
         """Empty."""
-        return cls(jnp.zeros((CAPACITY, len(INT_FIELDS)), jnp.int32),
+        return cls(jnp.zeros((CAPACITY, STORAGE_COLUMNS), jnp.int32),
                    jnp.zeros(CAPACITY, jnp.float32), jnp.int32(0), jnp.bool_(False),
                    jnp.zeros(CAPACITY, jnp.int32), jnp.zeros(CAPACITY, jnp.int32))
 
@@ -104,58 +139,59 @@ class EventBuffer:
 
     @property
     def valid(self):
-        """Valid."""
-        return self.data[..., 0].astype(bool)
+        """Return the valid event field."""
+        return (_metadata_field(self.data[..., 0], "valid") if PACKED_EVENTS else self.data[..., 0]).astype(bool)
 
     @property
     def kind(self):
-        """Kind."""
-        return self.data[..., 1]
+        """Return the kind event field."""
+        return (_metadata_field(self.data[..., 0], "kind") if PACKED_EVENTS else self.data[..., 1])
 
     @property
     def source(self):
-        """Source."""
-        return self.data[..., 2]
+        """Return the source event field."""
+        return (_metadata_field(self.data[..., 0], "source") if PACKED_EVENTS else self.data[..., 2])
 
     @property
     def target(self):
-        """Target."""
-        return self.data[..., 3]
+        """Return the target event field."""
+        return (_metadata_field(self.data[..., 0], "target") if PACKED_EVENTS else self.data[..., 3])
 
     @property
     def slot(self):
-        """Slot."""
-        return self.data[..., 4]
+        """Return the slot event field."""
+        return (_metadata_field(self.data[..., 0], "slot") if PACKED_EVENTS else self.data[..., 4])
 
     @property
     def detail(self):
-        """Detail."""
-        return self.data[..., 5]
+        """Return the detail event field."""
+        return (self.data[..., 1] if PACKED_EVENTS else self.data[..., 5])
 
     @property
     def cause(self):
-        """Cause."""
-        return self.data[..., 6]
+        """Return the cause event field."""
+        return (_metadata_field(self.data[..., 0], "cause") if PACKED_EVENTS else self.data[..., 6])
 
     @property
     def move(self):
-        """Move."""
-        return self.data[..., 7]
+        """Return the move event field."""
+        return (self.data[..., 2] if PACKED_EVENTS else self.data[..., 7])
 
     @property
     def before(self):
-        """Before."""
-        return self.data[..., 8]
+        """Return the before event field."""
+        return (self.data[..., 3] if PACKED_EVENTS else self.data[..., 8])
 
     @property
     def after(self):
-        """After."""
-        return self.data[..., 9]
+        """Return the after event field."""
+        return (self.data[..., 4] if PACKED_EVENTS else self.data[..., 9])
 
     @property
     def hp_change(self):
-        """Hp change."""
-        return self.data[..., 10]
+        """Return the hp_change event field."""
+        return (self.data[..., 5] if PACKED_EVENTS else self.data[..., 10])
+
 
 def emit(state, kind, target=-1, detail=0, before=0, after=0,
          hp_change=0, hp_fraction_change=0., enabled=True, apparent_after=None):
@@ -170,13 +206,15 @@ def emit(state, kind, target=-1, detail=0, before=0, after=0,
 def _append_event(e, active_index, source, cause, move, kind, target, detail, before, after,
                   hp_change, hp_fraction_change, enabled, illusion_slot, apparent_after=None):
     """Append one event using the buffer and the fields recorded in its rows."""
+    if not RECORD_EVENTS:
+        return e
     enabled = jnp.asarray(enabled).reshape(())
     room = e.count < CAPACITY
     target = jnp.asarray(target, jnp.int32).reshape(())
     slot, apparent = _event_slots(active_index, illusion_slot, target)
     row = _event_data(kind, source, target, slot, detail, cause, move, before, after, hp_change)
     index = jnp.where(enabled & room, e.count, CAPACITY)
-    e = e.replace(data=e.data.at[index].set(row.reshape(len(INT_FIELDS)), mode='drop'),
+    e = e.replace(data=e.data.at[index].set(row.reshape(STORAGE_COLUMNS), mode='drop'),
                   hp_fraction_change=e.hp_fraction_change.at[index].set(jnp.asarray(hp_fraction_change, jnp.float32).reshape(()), mode='drop'),
                   count=e.count + (enabled & room).astype(jnp.int32),
                   apparent_slot=e.apparent_slot.at[index].set(apparent, mode='drop'))
@@ -198,11 +236,18 @@ def _event_data(kind, source, target, slot, detail, cause, move, before, after, 
     values = dict(valid=True, kind=kind, source=source, target=target, slot=slot, detail=detail,
                   cause=cause, move=move, before=before, after=after, hp_change=hp_change)
     columns = jnp.broadcast_arrays(*(jnp.asarray(values[name], jnp.int32) for name in INT_FIELDS))
-    return jnp.stack(columns, axis=-1)
+    if not PACKED_EVENTS:
+        return jnp.stack(columns, axis=-1)
+    valid, kind, source, target, slot, detail, cause, move, before, after, hp = columns
+    metadata = (valid | (kind << 1) | ((source & 3) << 6) | ((target & 3) << 8)
+                | ((slot & 15) << 10) | (cause << 14))
+    return jnp.stack((metadata, detail, move, before, after, hp), axis=-1)
 
 
 def emit_boost_changes(state, target, before, after):
     """Record changed stages in normal-stat then accuracy/evasion order."""
+    if not RECORD_EVENTS:
+        return state
     target = jnp.asarray(target, jnp.int32).reshape(())
     slot, apparent = _event_slots(state.active_index, state.illusion_slot, target)
     events = _append_boost_changes(state.events, state.event_context, target, slot, apparent, before, after)
@@ -253,6 +298,8 @@ def capture_conditions(before, after):
 
 def capture_conditions_from_values(old, after):
     """Record condition changes in their existing field and side order."""
+    if not RECORD_EVENTS:
+        return after
     # Detail IDs 0–8 are side conditions, 9 is Flash Fire, and 10–11
     # are Trick Room and Gravity. Other volatile events are emitted elsewhere.
     sides = len(_HAZARDS) + len(_SIDE_CONDITIONS) + 2

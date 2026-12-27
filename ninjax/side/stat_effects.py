@@ -118,6 +118,8 @@ def stages(state, player, stat, amount, opposing=False, *, target_ability=None, 
 
 def stat_changes(state, player, indices, amounts, opposing=False, *, target_ability=None, source=None):
     """Apply a padded stage vector with an optional move-scoped target ability."""
+    indices = jnp.asarray(indices, jnp.int32)
+    amounts = jnp.asarray(amounts, jnp.int32)
     ability = state.ability[player, 0] if target_ability is None else target_ability
     source = state.event_context.source if source is None else jnp.asarray(source, jnp.int32)
     return jax.lax.scan(_apply_stat_change, (state, player, opposing, ability, source), (indices, amounts))[0][0]

@@ -7,6 +7,11 @@ decision phase, and pending turn. Its `BattleState` owns the team arrays,
 active slots, conditions, mechanic state, and transition buffer. The player
 dimension is internal to a single battle. Batching adds a separate outer axis.
 
+The optional [shared move catalogue](shared-move-catalogue.md) keeps immutable
+move definitions in static metadata. The teams package builds and interns
+definitions before tracing. The moves package resolves stored rows, and the
+battle state retains per-slot PP, disabled status and independent snapshots.
+
 ## Decision flow
 
 1. The environment validates both players' choices against the current phase

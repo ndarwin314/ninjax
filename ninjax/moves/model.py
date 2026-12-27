@@ -1,5 +1,6 @@
 """Move PyTree schema and metadata normalization, independent of execution."""
 from dataclasses import field, fields
+import os
 
 import jax
 import jax.numpy as jnp
@@ -10,6 +11,9 @@ from ninjax.tree import ArrayTree, is_tree_placeholder
 
 SECONDARY_SLOTS = 3
 STAT_CHANGE_SLOTS = 7
+# Experimental layout selected before import. Inputs must fit the signed byte
+# range when this option is enabled.
+STAT_EFFECT_DTYPE = jnp.int8 if os.environ.get('NINJAX_COMPACT_STAT_EFFECTS') == '1' else jnp.int32
 
 
 class MoveSecondaries(ArrayTree):
@@ -38,10 +42,10 @@ class MoveSecondaries(ArrayTree):
             mode=jnp.broadcast_to(jnp.asarray(self.mode, jnp.int32), batch + (1,)),
             probabilities=jnp.broadcast_to(jnp.asarray(self.probabilities, jnp.float32), slots),
             status=jnp.broadcast_to(jnp.asarray(self.status, jnp.int32), slots),
-            stats=jnp.broadcast_to(jnp.asarray(self.stats, jnp.int32), changes),
-            stages=jnp.broadcast_to(jnp.asarray(self.stages, jnp.int32), changes),
-            user_stats=jnp.broadcast_to(jnp.asarray(self.user_stats, jnp.int32), changes),
-            user_stages=jnp.broadcast_to(jnp.asarray(self.user_stages, jnp.int32), changes),
+            stats=jnp.broadcast_to(jnp.asarray(self.stats, STAT_EFFECT_DTYPE), changes),
+            stages=jnp.broadcast_to(jnp.asarray(self.stages, STAT_EFFECT_DTYPE), changes),
+            user_stats=jnp.broadcast_to(jnp.asarray(self.user_stats, STAT_EFFECT_DTYPE), changes),
+            user_stages=jnp.broadcast_to(jnp.asarray(self.user_stages, STAT_EFFECT_DTYPE), changes),
             flinch=jnp.broadcast_to(jnp.asarray(self.flinch, jnp.bool_), slots),
             confusion=jnp.broadcast_to(jnp.asarray(self.confusion, jnp.bool_), slots),
             restriction=jnp.broadcast_to(jnp.asarray(self.restriction, jnp.bool_), slots))
@@ -129,8 +133,8 @@ class Move(ArrayTree):
         for indices_name, amounts_name in (('self_stat', 'self_stages'),
                                            ('boost_stat', 'boost_stages')):
             indices, amounts = jnp.broadcast_arrays(
-                jnp.atleast_1d(jnp.asarray(getattr(self, indices_name), jnp.int32)),
-                jnp.atleast_1d(jnp.asarray(getattr(self, amounts_name), jnp.int32)))
+                jnp.atleast_1d(jnp.asarray(getattr(self, indices_name), STAT_EFFECT_DTYPE)),
+                jnp.atleast_1d(jnp.asarray(getattr(self, amounts_name), STAT_EFFECT_DTYPE)))
             normalized[indices_name], normalized[amounts_name] = indices, amounts
         for item in fields(self):
             name = item.name

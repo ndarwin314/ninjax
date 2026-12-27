@@ -14,6 +14,7 @@ how to work in the repository.
 | What mechanics can team construction enable? | [Gen 9 coverage report](docs/mechanics/gen9-random-coverage.json) |
 | Which ruleset and fixtures guide parity checks? | [Pinned Showdown reference](docs/mechanics/showdown-reference.md) and [fixture corpus](unit_tests/fixtures/showdown/README.md) |
 | How were compilation measurements collected? | [Compilation results](docs/compilation/README.md) |
+| How do I prepare and run a Runpod test batch? | [Runpod test preparation](docs/runpod-test-preparation.md) |
 
 Inspect the relevant implementation and tests before editing. If a change
 updates a contract, component responsibility, or task status, update the
@@ -40,6 +41,9 @@ for projection and report interaction parity based on behavior checks.
 
 ## Tests and compilation
 
+For Runpod experiments follow the [post-6A operating defaults](docs/runpod-test-preparation.md#operating-defaults-after-phase-6a)
+for cache reuse, profiling scope, transfers and monitoring through shutdown.
+
 - Run relevant tests using the project environment after changing code. Ordinary
   mechanic tests run with JIT enabled. Pytest enables the persistent cache at
   `.profiling/jax-cache` by default.
@@ -50,10 +54,20 @@ for projection and report interaction parity based on behavior checks.
   `pytest --run-batched unit_tests/batched` at major checkpoints or on explicit
   request. Ordinary runs and `--run-jit` exclude that directory.
 - Keep total test memory usage within 8 GB, including concurrent test jobs.
-- Run compilation benchmarks in fresh processes with the persistent cache
-  explicitly disabled, including benchmarks launched through pytest. Use
-  `JAX_ENABLE_COMPILATION_CACHE=false` for standalone benchmarks that do not set
-  it themselves. Pytest accepts `--no-jax-compilation-cache`.
+- Default future tests and performance sweeps to the project's testing
+  compilation settings and persistent JAX cache. For standalone runners set
+  `JAX_ENABLE_COMPILATION_CACHE=true` and `JAX_COMPILATION_CACHE_DIR` to the
+  absolute path of `.profiling/jax-cache` or a shared writable cache on the pod.
+  The testing override `xla_cpu_small_while_loop_byte_threshold=65536` applies
+  to CPU compilation. Preserve the intended CUDA flags for GPU execution.
+- Use a shared, long-lived runner for compatible benchmark cases. Reuse
+  unchanged compiled stages, compile distinct shapes or variants as needed,
+  and reset battle state, PRNG inputs and counters between cases. Verify
+  effective settings before timing. Adapt legacy runners that force cache
+  disabling or per-case process launches before using them for new sweeps.
+- Report setup, compilation or cache loading, warmed execution and total wall
+  time separately. Reserve fresh cache-disabled processes for explicit cold
+  compilation measurements or reproducing historical cache-disabled runs.
 - Record the cache setting with timing and peak memory results. When diagnosing
   cache misses, use `--jax-explain-cache-misses` with pytest or
   `tools/profile_compile.py` and retain the log with the benchmark results.

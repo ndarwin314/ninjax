@@ -7,6 +7,7 @@ callers import their concrete owners:
 | Module | Responsibility |
 | --- | --- |
 | `moves.model` | Move fields, defaults and metadata normalization, including damage and HP cost rules |
+| `moves.catalogue` | Immutable row mappings, compact slot arrays and JAX gathers for selected definitions |
 | `moves.execution` | PP and selection bookkeeping, called moves, charge setup and attempt dispatch |
 | `moves.routing` | Accuracy, immunity, protection and damage/status branch selection |
 | `moves.delayed` | Future Sight and Doom Desire scheduling, impact-time damage and original source attribution |

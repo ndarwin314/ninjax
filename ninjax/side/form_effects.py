@@ -8,6 +8,7 @@ from ninjax.enums.field import WeatherEnum
 from ninjax.enums.items import ItemEnum as I
 from ninjax.enums.moves import MoveType
 from ninjax.enums.pokemon import FormEnum as F, StatEnum, Status, Type
+from ninjax.moves.catalogue import MoveSlots
 from ninjax.records.events import EventKind, emit
 from ninjax.side.hp_effects import take_damage_percent
 from ninjax.side.queries import effective_weather
@@ -263,6 +264,10 @@ def _crown_held_form(state, player, sword):
     state = update_active_fields(state, player, type_list=types, base_types=types)
     slot = state.active_index[player, 0]
     table = state.team.moves
+    if isinstance(table, MoveSlots):
+        crowned = state.active_move_slots(player).crowned(sword)
+        table = jax.tree.map(lambda leaf, values: leaf.at[player, slot].set(values), table, crowned)
+        return state.replace(team=state.team.replace(moves=table))
     move = state.active_moves(player)
     replace = move.identifier == 442
     identifier = jnp.where(sword, 781, 782)

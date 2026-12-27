@@ -26,7 +26,8 @@ def arguments():
     """Select an archive, compilation or replay experiment."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("archive", "compile", "replay"))
-    parser.add_argument("--width", type=int, choices=(4, 8, 16), required=True)
+    parser.add_argument("--width", type=int, required=True)
+    parser.add_argument("--rss-limit-mib", type=int, default=7000)
     parser.add_argument("--archive", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--rounds", type=int, default=7)
@@ -39,6 +40,8 @@ def arguments():
     if args.rounds < 1:
         parser.error("Use a positive round count")
     args.mapping = "vmap"
+    if args.width <= 0 or args.rss_limit_mib < 0:
+        parser.error("Width must be positive and RSS limit nonnegative")
     args.batch_size = args.width
     args.workload = "mixed"
     args.target = "step"
@@ -81,6 +84,22 @@ def check_leaves(actual, expected):
     return bench.check_reference(actual, expected)
 
 
+def fixture_lanes(source, width, *, switch=None):
+    """Cycle a small bank or keep only the first move lane for occupancy tests."""
+    if switch is not None:
+        bank = bench.stack([source[0], switch])
+        indices = jnp.minimum(jnp.arange(width), 1)
+        episode, action = jax.tree.map(lambda leaf: leaf[indices], bank)
+    else:
+        episode, action = bench.repeat_lanes(bench.stack(source), width, len(source))
+    # Preserve the original four reference keys and fold in later lane IDs.
+    if width > 4:
+        keys = jax.vmap(jax.random.fold_in)(
+            episode.key[4:], jnp.arange(4, width, dtype=jnp.uint32))
+        episode = episode.replace(key=episode.key.at[4:].set(keys))
+    return episode, action
+
+
 def create_fixtures(args, cpu, gpu):
     """Build independently keyed batches with controlled move occupancy."""
     with jax.default_device(cpu):
@@ -99,13 +118,8 @@ def create_fixtures(args, cpu, gpu):
         batches = {}
         for label in dict.fromkeys(("mixed", *args.fixtures)):
             source = cases[label]
-            lanes = []
-            for lane in range(args.width):
-                episode, action = switch if label == "one_move" and lane else source[lane % len(source)]
-                if lane >= 4:
-                    episode = episode.replace(key=jax.random.fold_in(episode.key, lane))
-                lanes.append((episode, action))
-            batches[label] = jax.device_put(bench.stack(lanes), gpu)
+            episode, action = fixture_lanes(source, args.width, switch=switch if label == "one_move" else None)
+            batches[label] = jax.device_put((episode, action), gpu)
         carry_tree = jax.tree.structure((base[0][0], False, True, True))
         trees = []
         jax.eval_shape(partial(probe_setup, env=env, output_trees=trees), base[0])
@@ -304,10 +318,11 @@ def main():
     jax.config.update("jax_enable_compilation_cache", False)
     report = {"width": args.width, "mode": args.mode, "xla_flags": os.environ.get("XLA_FLAGS", ""),
               "cache_enabled": bool(jax.config.jax_enable_compilation_cache),
-              "stages": {}, "cases": {}, "rss_limit_mib": 7000,
+              "stages": {}, "cases": {}, "rss_limit_mib": args.rss_limit_mib,
               "cpu_affinity": sorted(os.sched_getaffinity(0))}
     bench._report(report, args.output, "starting")
-    Thread(target=bench._watch_rss, args=(7000, report, args.output), daemon=True).start()
+    if args.rss_limit_mib:
+        Thread(target=bench._watch_rss, args=(args.rss_limit_mib, report, args.output), daemon=True).start()
     Thread(target=bench.watch_stage_progress, args=(report, args.output), daemon=True).start()
     gpu, cpu = jax.devices("gpu")[0], jax.devices("cpu")[0]
     batches, carry_tree, setup_tree = create_fixtures(args, cpu, gpu)

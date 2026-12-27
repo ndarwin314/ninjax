@@ -286,7 +286,7 @@ class Battle(Environment):
         actions = jnp.where(switches & voluntary_switch_blocked(state), 14, actions)
         is_move, index, is_tera, is_no_op = decode_action(actions)
         active = state.combat_active
-        moves = active.moves[(0, 1), index]
+        moves = state.resolve_move(active.moves[(0, 1), index])
         fractional = jnp.where(is_move & mycelium_might_applies(active.ability[:, 0], moves.move_type[:, 0]), -1, 0)
         state, fractional = custap_priorities(state, moves.move_type[:, 0], fractional, is_move)
         is_gale_wings = triple_and(

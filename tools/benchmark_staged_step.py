@@ -33,7 +33,7 @@ from ninjax.battle import actions as action_engine, scheduler
 from ninjax.battle.environment import Battle
 from ninjax.battle.types import BattleAction, Phase, Transformation
 from ninjax.moves import execution, routing
-from ninjax.records.events import EventBuffer
+from ninjax.records.events import CAPACITY, PACKED_EVENTS, RECORD_EVENTS, EventBuffer, TransitionEvents, unpack_data
 from ninjax.tree import stack
 from tools.benchmark_execution import _arguments, _report, _watch_rss
 from tools.benchmark_gpu_telemetry import GpuTelemetry
@@ -95,9 +95,9 @@ finish_turn = stage_of(
 
 
 def validate(data, *, env):
-    """Decode a legacy decision and retain its normal acceptance condition."""
+    """Validate a typed or legacy action with the public acceptance condition."""
     state, legacy = data
-    actions = BattleAction.from_legacy(legacy)
+    actions = legacy if isinstance(legacy, BattleAction) else BattleAction.from_legacy(legacy)
     valid = validate_action(env, state, actions)
     accepted = valid & (state.phase != Phase.TERMINAL)
     return state, actions, valid, accepted
@@ -406,6 +406,58 @@ def check_reference(actual, expected):
     return len(leaves)
 
 
+def _event_block(value):
+    """Recognize both the internal event log and the two player views."""
+    return isinstance(value, (EventBuffer, TransitionEvents))
+
+
+def _project_events(block):
+    """Project a full host oracle onto the diagnostic event layout."""
+    if not _event_block(block):
+        return block
+    if not RECORD_EVENTS:
+        return ()
+    axis = block.count.ndim
+    projected = jax.tree.map(
+        lambda x: x[(slice(None),) * axis + (slice(CAPACITY),)] if x.ndim > axis else x,
+        block)
+    return projected.replace(count=np.minimum(block.count, CAPACITY),
+                             overflow=block.overflow | (block.count > CAPACITY))
+
+
+def check_diagnostic_reference(actual, expected):
+    """Compare retained rows and both views, checking all other leaves strictly."""
+    actual = to_host(actual)
+    events = actual[0].battle.events
+    baseline = expected[0].battle.events
+    if PACKED_EVENTS:
+        # Decode only after transfer. Player views are already in public form.
+        canonical = events.replace(data=unpack_data(events.data))
+        actual = (actual[0].replace(battle=actual[0].battle.replace(events=canonical)), *actual[1:])
+    counts = np.asarray(events.count).reshape(-1)
+    distinct, frequencies = np.unique(counts, return_counts=True)
+    metrics = {"capacity": CAPACITY, "recording": RECORD_EVENTS,
+               "storage_columns": events.data.shape[-1], "packed": PACKED_EVENTS,
+               "max_count": int(counts.max(initial=0)),
+               "count_histogram": {str(int(k)): int(v) for k, v in zip(distinct, frequencies, strict=True)},
+               "overflow_lanes": int(np.count_nonzero(events.overflow)),
+               "reference_max_count": int(np.asarray(baseline.count).max(initial=0)),
+               "full_event_parity": RECORD_EVENTS and CAPACITY == 128}
+    if not RECORD_EVENTS:
+        if np.any(counts) or metrics["overflow_lanes"] or np.any(actual[1].observation.transitions.count):
+            raise AssertionError("Disabled event producers emitted events")
+        actual = jax.tree.map(_project_events, actual, is_leaf=_event_block)
+    if not metrics["full_event_parity"]:
+        expected = jax.tree.map(_project_events, expected, is_leaf=_event_block)
+    return check_reference(actual, expected), metrics
+
+
+def repeat_lanes(tree, width, fixture_count):
+    """Index a stacked fixture bank in the same order as the cyclic batch."""
+    indices = np.arange(width, dtype=np.int32) % fixture_count
+    return jax.tree.map(lambda leaf: leaf[indices], tree)
+
+
 def batch_stage(*leaves, function, input_tree, output_trees, mapping):
     """Compile one stage with the chosen batch transform and flat leaves."""
     inputs = jax.tree.unflatten(input_tree, leaves)
@@ -425,7 +477,7 @@ def step_stages(env):
     )
 
 
-def compile_stages(stages, *, options, report, arguments, archive=None):
+def compile_stages(stages, *, options, report, arguments, archive=None, lower_stage=None):
     """Compile the full graph one stage at a time with live GPU intermediates."""
     executables = []
     values, tree = jax.tree.flatten(arguments)
@@ -434,11 +486,15 @@ def compile_stages(stages, *, options, report, arguments, archive=None):
         for function in group:
             name = getattr(function, "func", function).__name__
             start = time.perf_counter()
-            output_trees = []
-            mapped = partial(batch_stage, function=function, input_tree=tree,
-                             output_trees=output_trees, mapping=options.mapping)
-            lowered = jax.jit(mapped).lower(*values)
-            tree = output_trees[-1]
+            adapter = None
+            if lower_stage:
+                lowered, tree, adapter = lower_stage(name, function, values, tree)
+            else:
+                output_trees = []
+                mapped = partial(batch_stage, function=function, input_tree=tree,
+                                 output_trees=output_trees, mapping=options.mapping)
+                lowered = jax.jit(mapped).lower(*values)
+                tree = output_trees[-1]
             row = {"trace_and_lower_seconds": time.perf_counter() - start,
                    "stablehlo_bytes": len(lowered.as_text().encode())}
             report["stages"][name] = row
@@ -448,13 +504,25 @@ def compile_stages(stages, *, options, report, arguments, archive=None):
             start = time.perf_counter()
             executable = lowered.compile()
             row["backend_compile_seconds"] = time.perf_counter() - start
+            memory = executable.memory_analysis()
+            if memory is not None:
+                row["memory_bytes"] = {
+                    name_: getattr(memory, name_) for name_ in (
+                        "argument_size_in_bytes", "output_size_in_bytes",
+                        "temp_size_in_bytes", "alias_size_in_bytes")
+                }
             row["peak_rss_mib"] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024
             _report(report, options.output, f"{name}_compiled")
             if archive is not None:
                 with (archive / f"{name}.pickle").open("wb") as file:
                     pickle.dump(serialize_executable.serialize(executable), file, protocol=5)
+            if adapter:
+                executable = partial(adapter, executable)
             compiled.append((name, executable if archive is None else None))
             values = jax.block_until_ready(executable(*values))
+            if adapter and name == "setup_action":
+                # The scheduler consumes this scalar separately at replay time.
+                values = values[:-1]
             del lowered, executable
             clean_frontend()
         executables.append(tuple(compiled))
@@ -506,6 +574,18 @@ def profile_windows(arguments, order, annotation, invocations):
             output = invoke(arguments, order, annotation=annotation)
             with annotation("ninjax.result_wait"):
                 jax.block_until_ready(output)
+
+
+def profile_optimized(run, options):
+    """Trace warmed queue passes, including host gates, outside the timing windows."""
+    annotation = jax.profiler.TraceAnnotation
+    with jax.profiler.trace(str(options.profile_dir), create_perfetto_trace=True):
+        for _ in range(options.profile_invocations):
+            with annotation("ninjax.warmed_invocation"):
+                outputs = [run(annotate=annotation) for _ in range(options.inflight)]
+                with annotation("ninjax.result_wait"):
+                    jax.block_until_ready(outputs)
+                del outputs
 
 
 def profile_jax(arguments, order, *, options):
@@ -562,21 +642,33 @@ def watch_stage_progress(report, output):
                 os._exit(124)
 
 
-def main():
+def main(*, schedule_builder=None, argv=None):
     """Measure full-step parity, cold backend RSS and synchronized runtime."""
     archive_parser = argparse.ArgumentParser(add_help=False)
     archive_mode = archive_parser.add_mutually_exclusive_group()
     archive_mode.add_argument("--save-stages", type=Path)
     archive_mode.add_argument("--load-stages", type=Path)
     archive_parser.add_argument("--roctx-profile", action="store_true")
-    archive_options, remaining = archive_parser.parse_known_args()
+    archive_parser.add_argument("--release-buffers", action="store_true")
+    archive_parser.add_argument("--timing-repeats", type=int, default=1)
+    references = archive_parser.add_mutually_exclusive_group()
+    references.add_argument("--save-reference", type=Path)
+    references.add_argument("--load-reference", type=Path)
+    archive_options, remaining = archive_parser.parse_known_args(argv)
     options = _arguments(remaining)
+    options.release_buffers = archive_options.release_buffers
+    options.timing_repeats = archive_options.timing_repeats
+    if options.timing_repeats < 1 or (options.release_buffers and not schedule_builder):
+        raise ValueError("Require positive timing repeats and an optimized schedule for buffer release")
     if options.target != "step" or options.mapping == "scalar" or options.horizon != 1:
         raise ValueError("Use --target step --mapping {vmap,map} --horizon 1")
     if options.stage != ("compile" if archive_options.save_stages else "run") or options.branch_samples:
         raise ValueError("Use --stage compile with --save-stages, or --stage run to measure the full decision")
     if archive_options.roctx_profile and (options.profile_dir is None or options.stage != "run"):
         raise ValueError("Use --roctx-profile with --profile-dir under rocprofv3 --selected-regions")
+    if schedule_builder and (options.mapping != "vmap" or archive_options.roctx_profile or
+                             archive_options.save_stages or archive_options.load_stages):
+        raise ValueError("Fresh optimized runs require vmap without archives or ROCtx")
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     if options.cpu_count:
         os.sched_setaffinity(0, sorted(os.sched_getaffinity(0))[:options.cpu_count])
@@ -602,8 +694,10 @@ def main():
     env = Battle()
     with jax.default_device(cpu):
         scenarios, fixtures = _cases(options)
-        lanes = [fixtures[i % len(fixtures)] for i in range(options.batch_size)]
-        arguments = jax.device_put(stack(lanes), device)
+        fixtures = fixtures[:options.batch_size]
+        # Assemble the bank once so high widths do not compile a stack with
+        # thousands of repeated operands for every input leaf.
+        arguments = jax.device_put(repeat_lanes(stack(fixtures), options.batch_size, len(fixtures)), device)
     jax.block_until_ready(arguments)
     report["scenario_cycle"] = scenarios
     _report(report, options.output, "fixture_ready")
@@ -620,24 +714,53 @@ def main():
                 pickle.dump((archive_metadata(device, options), groups, tree), file, protocol=5)
             _report(report, options.output, "archived")
             return
-        if archive_options.load_stages is not None:
-            compiled, tree = load_stages(archive_options.load_stages, device=device, options=options)
-            _report(report, options.output, "loaded")
+        if schedule_builder:
+            run, tree = schedule_builder(stages, arguments, options, report)
         else:
-            compiled, tree = compile_stages(stages, options=options, report=report, arguments=arguments)
-        entry, queued, exit_ = compiled
-        order = (*entry, *(queued * 6), *exit_)
-        report["executables_per_invocation"] = len(order)
-        run = partial(invoke, arguments, order)
+            if archive_options.load_stages is not None:
+                compiled, tree = load_stages(archive_options.load_stages, device=device, options=options)
+                _report(report, options.output, "loaded")
+            else:
+                compiled, tree = compile_stages(stages, options=options, report=report, arguments=arguments)
+            entry, queued, exit_ = compiled
+            order = (*entry, *(queued * 6), *exit_)
+            report["executables_per_invocation"] = len(order)
+            run = partial(invoke, arguments, order)
         started = time.perf_counter()
-        warm = jax.block_until_ready(run())
+        if schedule_builder:
+            report["queue_audit"] = []
+            warm = jax.block_until_ready(run(audit=report["queue_audit"]))
+        else:
+            warm = jax.block_until_ready(run())
         report["warmup_seconds"] = time.perf_counter() - started
+        report["allocator_after_warmup"] = device.memory_stats()
         _report(report, options.output, "warmed")
         clean_frontend()
-        expected = reference(lanes, env, cpu=cpu)
-        report["parity_leaves"] = check_reference(jax.tree.unflatten(tree, warm), expected)
+        # The batch repeats the scenario bank. Evaluate each scalar fixture once.
+        if archive_options.load_reference:
+            with archive_options.load_reference.open("rb") as file:
+                saved_scenarios, saved_count, reference_output = pickle.load(file)
+            if saved_scenarios != scenarios or saved_count != len(fixtures):
+                raise ValueError("Reference fixture bank differs from current workload")
+        else:
+            reference_output = reference(fixtures, env, cpu=cpu)
+            if archive_options.save_reference:
+                if PACKED_EVENTS or CAPACITY != 128 or not RECORD_EVENTS:
+                    raise ValueError("Reference must use the full original event layout")
+                with archive_options.save_reference.open("wb") as file:
+                    pickle.dump((scenarios, len(fixtures), reference_output), file, protocol=5)
+        expected = repeat_lanes(reference_output, options.batch_size, len(fixtures))
+        actual = jax.tree.unflatten(tree, warm)
+        if archive_options.load_reference or archive_options.save_reference:
+            report["parity_leaves"], report["event_diagnostics"] = check_diagnostic_reference(actual, expected)
+        else:
+            report["parity_leaves"] = check_reference(actual, expected)
+        del actual, reference_output
         clean_frontend()
         accepted = int(np.sum(jax.device_get(warm[-1])))
+        if options.release_buffers:
+            del warm, expected
+        report["allocator_before_latency"] = device.memory_stats()
         _report(report, options.output, "parity_checked")
         samples = []
         for _ in range(options.latency_samples):
@@ -645,14 +768,26 @@ def main():
             jax.block_until_ready(run())
             samples.append(time.perf_counter() - start)
         report["synchronized_latency_ms"] = _latency(samples)
+        report["synchronized_latency_samples_seconds"] = samples
         _report(report, options.output, "latency_sampled")
-        telemetry = GpuTelemetry(backend="amd", device_index=options.device_index,
+        is_rocm = "rocm" in device.client.platform_version.lower() or device.platform == "rocm"
+        vendor = "amd" if is_rocm else "nvidia"
+        telemetry = GpuTelemetry(backend=vendor, device_index=options.device_index,
                                  pci_bus_id=options.gpu_pci_id, interval_seconds=options.telemetry_interval)
         gpu = device.platform != "cpu"
         if gpu:
             telemetry.start()
         try:
-            windows, elapsed = _throughput(run, options.seconds, options.inflight)
+            windows, elapsed = [], 0.0
+            report["throughput_repeats"] = []
+            for _ in range(options.timing_repeats):
+                durations, seconds = _throughput(run, options.seconds, options.inflight)
+                windows.extend(durations)
+                elapsed += seconds
+                report["throughput_repeats"].append({
+                    "seconds": seconds, "windows": len(durations),
+                    "accepted_per_second": len(durations) * options.inflight * accepted / seconds,
+                })
         finally:
             if gpu:
                 report["gpu_telemetry"] = telemetry.stop()
@@ -660,10 +795,15 @@ def main():
         report["throughput"] = {"work_unit": "battle_decision", "active_units_per_invocation": accepted,
                                 "scheduled_units_per_invocation": options.batch_size, "invocations": calls,
                                 "elapsed_seconds": elapsed, "work_units_per_second": calls * accepted / elapsed}
+        report["throughput_window_seconds"] = windows
+        report["allocator_after_timing"] = device.memory_stats()
         _report(report, options.output, "timed")
         if options.profile_dir:
-            profile = profile_rocprof if archive_options.roctx_profile else profile_jax
-            profile(arguments, order, options=options)
+            if schedule_builder:
+                profile_optimized(run, options)
+            else:
+                profile = profile_rocprof if archive_options.roctx_profile else profile_jax
+                profile(arguments, order, options=options)
             report["profile_dir"] = str(options.profile_dir)
     _report(report, options.output, "complete")
 

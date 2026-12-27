@@ -419,7 +419,7 @@ def _instruct_status(key, state, *, attacker_idx):
     """Queue a repeat of the target's last eligible slot, using its own PP."""
     target = 1 - attacker_idx
     v = state.volatile_status
-    moves = state.active_moves(target)
+    moves = state.active_move_slots(target)
     previous = v.move_history.last_move_id[target, 0]
     matches = (moves.identifier[:, 0] == previous) & (previous > 0)
     index = jnp.argmax(matches).astype(jnp.int32)

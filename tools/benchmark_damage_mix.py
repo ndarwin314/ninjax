@@ -19,7 +19,7 @@ from ninjax.enums.moves import HitRule, SecondaryEffectType
 from ninjax.enums.pokemon import Status, Type
 from ninjax.moves.multi_hit import do_damaging_move
 from ninjax.pokemon import Pokemon
-from ninjax.records.events import Cause, EventKind, INT_FIELDS
+from ninjax.records.events import Cause, EventKind, INT_FIELDS, unpack_data
 from ninjax.records.hits import HitOutcome
 from ninjax.side.state import BattleState, EventContext
 from ninjax.teams.construction import make_move
@@ -245,7 +245,7 @@ def main(argv=None):
             outcomes = np.asarray(outputs[buffers["hit_results"]])[..., 4]
             attempted.append(np.count_nonzero(outcomes != HitOutcome.UNUSED, axis=-1).tolist())
             successes.append(np.count_nonzero(outcomes == HitOutcome.HIT, axis=-1).tolist())
-            event_kinds = np.asarray(outputs[buffers["events"]])[..., INT_FIELDS.index("kind")]
+            event_kinds = unpack_data(outputs[buffers["events"]])[..., INT_FIELDS.index("kind")]
             item_events += int(np.count_nonzero(event_kinds == EventKind.ITEM))
             for lane, digest in zip(ids, canonical_outputs(outputs, args.batch_size), strict=True):
                 if lane in reference and digest != reference[lane]:

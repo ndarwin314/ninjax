@@ -50,19 +50,19 @@ def _gated_full(*values, input_tree, kind):
     return tuple(jax.tree.leaves(result))
 
 
-def _lane(key, state, player, move, stat, boost, selected, *, kind):
+def _lane(key, state, player, move, stat, boost, selected, *, kind, scalar_stats=False):
     """Apply the original per-lane callback and preserve its skipped result."""
-    callback = (partial(routing.do_damaging_move, hit_loop_eligible=selected)
+    callback = (partial(routing.do_damaging_move, hit_loop_eligible=selected, scalar_stats=scalar_stats)
                 if kind == "damage" else routing._status_move_effects)
     return lax.cond(selected, callback, routing._skip_hit_effects,
                     key, state, player, move, stat, boost)
 
 
-def _run_compact(data, *, kind):
+def _run_compact(data, *, kind, scalar_stats=False):
     """Run the selected callback across batched live operands."""
     key, state, player, move, stat, boost, delayed, effects, ready, branch, forced = data
     selected = _eligible(kind, delayed, effects, ready, branch, forced)
-    return jax.vmap(partial(_lane, kind=kind))(key, state, player, move, stat, boost, selected)
+    return jax.vmap(partial(_lane, kind=kind, scalar_stats=scalar_stats))(key, state, player, move, stat, boost, selected)
 
 
 def _skip_compact(data):
@@ -70,12 +70,12 @@ def _skip_compact(data):
     return data[0], data[1]
 
 
-def _gated_compact(*values, input_tree, kind):
+def _gated_compact(*values, input_tree, kind, scalar_stats=False):
     """Gate a compact executable that returns only the updated key and state."""
     data = jax.tree.unflatten(input_tree, values)
     _, _, _, _, _, _, delayed, effects, ready, branch, forced = data
     selected = _eligible(kind, delayed, effects, ready, branch, forced)
-    result = lax.cond(jnp.any(selected), partial(_run_compact, kind=kind), _skip_compact, data)
+    result = lax.cond(jnp.any(selected), partial(_run_compact, kind=kind, scalar_stats=scalar_stats), _skip_compact, data)
     return tuple(jax.tree.leaves(result))
 
 
@@ -143,7 +143,7 @@ def route_eligible_mask(kind, input_tree, *values):
     return _eligible(kind, delayed, effects, ready, branch, forced)
 
 
-def lower_route_candidate(kind, variant, values, input_tree):
+def lower_route_candidate(kind, variant, values, input_tree, *, scalar_stats=False, donate=False):
     """Lower a route candidate and return its adapter and exact flat inputs.
 
     The tree describes a batched (context, key, state) tuple. The adapter
@@ -158,6 +158,10 @@ def lower_route_candidate(kind, variant, values, input_tree):
         data = jax.tree.unflatten(input_tree, values)
         compile_inputs, compact_tree = jax.tree.flatten(_selected_inputs(data))
         compile_inputs = tuple(compile_inputs)
-        function = partial(_gated_compact, input_tree=compact_tree, kind=kind)
-    lowered = jax.jit(function).lower(*compile_inputs)
+        function = partial(_gated_compact, input_tree=compact_tree, kind=kind, scalar_stats=scalar_stats)
+    # Only compact key and state are consumed. Context leaves remain live for finalization.
+    if donate and variant != "gated_compact":
+        raise ValueError("Donation requires compact operands")
+    donated = tuple(range(jax.tree.structure(data[:2]).num_leaves)) if donate else ()
+    lowered = jax.jit(function, donate_argnums=donated).lower(*compile_inputs)
     return lowered, route_adapter(kind, variant, input_tree), compile_inputs

@@ -18,6 +18,7 @@ from ninjax.enums.field import WeatherEnum
 from ninjax.enums.items import ItemEnum
 from ninjax.enums.moves import MoveFlags, MoveType, SemiInvulnerability
 from ninjax.enums.pokemon import StatEnum, Status
+from ninjax.moves.catalogue import MoveSlots
 from ninjax.moves.finalization import _struggle_recoil, finish_attempt
 from ninjax.moves.locked import update_lock
 from ninjax.moves.properties import effective_move
@@ -121,7 +122,7 @@ def move_used(key, state: BattleState, attacker_index, move_index, continued=Fal
         attacker_index,
         move_index,
     )
-    move = state.active_moves(attacker_index, move_index)
+    move = state.active_move_slots(attacker_index, move_index)
     key, state = _execute_selected_or_called_move(key, state, attacker_index, move_index,
         ~jnp.asarray(struggle) & ~jnp.asarray(continued) & (move.identifier[0] == 214) & move.implemented[0], continued)
     # Release keeps concealment during its own execution, then ends it even
@@ -388,7 +389,7 @@ def _select_sleep_talk_move(k, s, *, eligible, player):
 
 def _prepare_sleep_talk(key, state, player, move_index):
     """Return a called slot and execution flag without entering the hit pipeline."""
-    moves = state.active_moves(player)
+    moves = state.active_move_slots(player)
     asleep = counts_as_asleep(state.active.status[player, 0], state.ability[player, 0])
     eligible = moves.sleep_talk_eligible[:, 0] & moves.implemented[:, 0] & (moves.identifier[:, 0] != 0) & (moves.identifier[:, 0] != 214)
     eligible &= jnp.arange(4) != move_index
@@ -410,31 +411,48 @@ def _use_selected_slot(k, s, p, i):
 
 def _remember_executed_move(state, move):
     """Retain the most recently attempted move independently of the move bank."""
+    if isinstance(move, MoveSlots):
+        empty = move.zeros(())
+        saved = jax.tree.map(lambda value, zero: jnp.where(state.event_context.move_id == -1, zero, value),
+                             move, empty)
+        return state.replace(last_executed_move=saved)
     packed = _pack_bank(move)
     return state.replace(last_executed_move=jnp.where(state.event_context.move_id == -1, 0, packed))
 
 
 @lru_cache(maxsize=1)
+def _metronome_candidates():
+    """Return reviewed Metronome choices in stable numeric move order."""
+    return tuple(sorted((entry['num'], name) for name, entry in CATALOGUE.items()
+                        if name in SUPPORTED_MOVES and entry.get('flags', {}).get('metronome')))
+
+
+@lru_cache(maxsize=1)
 def _metronome_pool():
     """Pack the reviewed singles moves that the catalogue lets Metronome call."""
-    candidates = sorted((entry['num'], name) for name, entry in CATALOGUE.items()
-                        if name in SUPPORTED_MOVES and entry.get('flags', {}).get('metronome'))
-    return jnp.stack(tuple(_pack_bank(make_move(name)) for _, name in candidates))
+    return jnp.stack(tuple(_pack_bank(make_move(name)) for _, name in _metronome_candidates()))
 
 
 def _sample_called_move(key, state, *, reference):
     """Draw a single packed Metronome choice with the battle key."""
     # The catalogue is immutable host data. Its projection must happen outside
     # the trace so JAX sees one constant array rather than hundreds of builders.
-    with jax.ensure_compile_time_eval():
-        choices = _metronome_pool()
+    if isinstance(reference, MoveSlots):
+        choices = jnp.asarray(tuple(identifier for identifier, _ in _metronome_candidates()), jnp.int32)
+    else:
+        with jax.ensure_compile_time_eval():
+            choices = _metronome_pool()
     key, sample = random.split(key)
     index = random.randint(sample, (), 0, choices.shape[0])
+    if isinstance(reference, MoveSlots):
+        return key, reference.from_id(jnp.reshape(choices[index], (1,)))
     return key, _unpack_bank(choices[index], reference)
 
 
 def _previous_called_move(key, state, *, reference):
     """Read the previous move for Copycat without advancing the key."""
+    if isinstance(reference, MoveSlots):
+        return key, state.last_executed_move
     return key, _unpack_bank(state.last_executed_move, reference)
 
 
@@ -447,11 +465,13 @@ def continuation_slot(state, player, identifier):
 
 def continuation_move(state, player, identifier, index):
     """Read the retained called move for charging or repeating outside the bank."""
-    original = state.active_moves(player, index)
-    called = _unpack_bank(state.called_continuations[player], original)
+    original = state.active_move_slots(player, index)
+    called = state.called_continuations[player]
+    if not isinstance(called, MoveSlots):
+        called = _unpack_bank(called, original)
     eligible = ((state.volatile_status.called_move.continuation_slot[player, 0] >= 0) &
                 (identifier != 0) & (called.identifier[0] == identifier))
-    return jax.tree.map(partial(_choose_move_leaf, match=eligible), called, original)
+    return state.resolve_move(jax.tree.map(partial(_choose_move_leaf, match=eligible), called, original))
 
 
 def _choose_move_leaf(called, original, *, match):
@@ -465,7 +485,12 @@ def _remember_called_continuation(state, *, player, index, called):
     c = v.continuation
     ident = called.identifier[0]
     active = (c.charging_move_id[player, 0] == ident) | (c.locked.move_id[player, 0] == ident)
-    return state.replace(called_continuations=state.called_continuations.at[player].set(_pack_bank(called)),
+    if isinstance(called, MoveSlots):
+        retained = jax.tree.map(lambda table, value: table.at[player].set(value),
+                                state.called_continuations, called)
+    else:
+        retained = state.called_continuations.at[player].set(_pack_bank(called))
+    return state.replace(called_continuations=retained,
         volatile_status=v.replace(called_move=v.called_move.replace(
             continuation_slot=v.called_move.continuation_slot.at[player, 0].set(jnp.where(active, index, -1)))))
 
@@ -495,7 +520,8 @@ def _restore_sleep_talk_context(s, *, old_move, player, old_override):
 def _install_called_move(state, *, player, index, called, continued):
     """Temporarily install the selected previous move for the shared dispatch."""
     slot = state.active_index[player, 0]
-    original = state.active_moves(player, index)
+    original = state.active_move_slots(player, index)
+    resolved_called = state.resolve_move(called)
     moves = jax.tree.map(partial(_replace_move_slot, player=player, slot=slot, index=index),
                          state.team.moves, called)
     state = state.replace(team=state.team.replace(moves=moves),
@@ -512,13 +538,16 @@ def _install_called_move(state, *, player, index, called, continued):
         queued_move=v.queued_move.replace(encore_overridden=v.queued_move.encore_overridden.at[player, 0].set(True))))
     # The release has already announced the move and must not run Protean twice.
     state = jax.lax.cond(continued, _identity,
-        partial(_prepare_move_type_change, attacker_index=player, move=called), state)
+        partial(_prepare_move_type_change, attacker_index=player, move=resolved_called), state)
     return emit(state, EventKind.MOVE, player, detail=called.identifier[0], enabled=~jnp.asarray(continued))
 
 
 def _restore_copycat(state, *, player, slot, index, original, identifier, old_move):
     """Restore the caller's slot unless the called move replaced its identity."""
-    unchanged = state.team.moves.identifier[player, slot, index, 0] == identifier
+    moves = state.team.moves
+    installed_id = (moves[player, slot, index].identifier[0] if isinstance(moves, MoveSlots)
+                    else moves.identifier[player, slot, index, 0])
+    unchanged = installed_id == identifier
     v = state.volatile_status
     original = original.replace(current_pp=jnp.reshape(v.called_move.caller_pp[player, 0], (1,)))
     moves = jax.tree.map(partial(_restore_called_slot, player=player, slot=slot,
@@ -550,7 +579,7 @@ def _execute_selected_or_called_move(key, state, player, move_index, sleep_talk,
     caller_bypass = ignore_target_ability(state, player, caller).ignore_ability[0]
     key, state, selected, ready = jax.lax.cond(sleep_talk, _prepare_sleep_talk,
         _use_selected_slot, key, state, player, move_index)
-    original = state.active_moves(player, selected)
+    original = state.active_move_slots(player, selected)
     selected_now = ~jnp.asarray(continued) & (old_move != -1) & original.implemented[0]
     copycat = selected_now & (original.identifier[0] == 383)
     metronome = selected_now & (original.identifier[0] == 118)
@@ -571,11 +600,12 @@ def _execute_selected_or_called_move(key, state, player, move_index, sleep_talk,
     state = _charge_pressure(state, player, move_index, pressure_move, pressure_enabled)
     # Copycat and Metronome overwrite their own slot temporarily. Preserve the
     # caller's post-Pressure PP in the snapshot that will be restored.
-    original = state.active_moves(player, selected)
+    original = state.active_move_slots(player, selected)
     state = jax.lax.cond(install,
         partial(_install_called_move, player=player, index=selected, called=called, continued=continued), _identity, state)
-    active_move = state.active_moves(player, selected)
-    remembered = jax.tree.map(partial(_choose_move_leaf, match=ready), active_move, state.active_moves(player, move_index))
+    active_move = state.active_move_slots(player, selected)
+    fallback = state.active_move_slots(player, move_index)
+    remembered = jax.tree.map(partial(_choose_move_leaf, match=ready), active_move, fallback)
     state = _remember_executed_move(state, move=remembered)
     key, state = jax.lax.cond(ready & ~failed,
         partial(dispatch_selected_move, continued=continued, caller_bypass=caller_bypass), _unchanged_selected_move,
@@ -600,6 +630,8 @@ def _identity_move(data, candidate):
 
 def _unpack_bound_move(data, candidate, *, reference):
     """Decode the stored move in the caller slot's leaf layout."""
+    if isinstance(data, MoveSlots):
+        return data
     return _unpack_bank(data, reference)
 
 
@@ -637,7 +669,7 @@ def prepare_charge_move(key, state, player, index):
     Weather shortcuts precede Power Herb so favorable weather preserves it.
     The forced continuation skips this helper and therefore never repeats boosts.
     """
-    identifier = state.active_moves(player, index).identifier[0]
+    identifier = state.active_move_slots(player, index).identifier[0]
     state = catch_gulp_missile(state, player, identifier == 291)
     boost = (identifier == 905) | (identifier == 800)
     state = jax.lax.cond(boost, partial(add_boosts, side_idx=player, idx=StatEnum.SPECIAL_ATTACK, val=1), _identity, state)

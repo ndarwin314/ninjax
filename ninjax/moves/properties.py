@@ -258,7 +258,8 @@ def move_overrides(state, player, move):
     priority = _terrain_priority(state, player, ident, move.priority)
     target_self = jnp.where(ident == 174, ~ghost_curse_user(state, player), move.target_self)
     sunny_growth = (ident == 74) & (weather == W.SUN)
-    stages = jnp.where(sunny_growth, 2 * move.boost_stages, move.boost_stages)
+    stages = move.boost_stages.astype(jnp.int32)
+    stages = jnp.where(sunny_growth, 2 * stages, stages)
     # Stellar Tera Blast lowers both attacking stages after a landed move.
     self_stat = jnp.where(stellar_blast, jnp.array([1, 3, 1, 1, 1, 1, 1]), move.self_stat)
     self_stages = jnp.where(stellar_blast, jnp.array([-1, -1, 0, 0, 0, 0, 0]), move.self_stages)

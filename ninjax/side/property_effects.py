@@ -1,4 +1,5 @@
 """Switch-cleared Pokémon typing, raw stats, forms and copied move banks."""
+import os
 import jax
 import jax.numpy as jnp
 from jax import random
@@ -9,6 +10,7 @@ from ninjax.calculations.type_effectiveness import TYPE_EFFECTIVENESS
 from ninjax.enums.abilities import AbilityEnum as A
 from ninjax.enums.moves import MoveFlags
 from ninjax.enums.pokemon import FormEnum, StatEnum as S, Type
+from ninjax.moves.catalogue import MoveSlots
 from ninjax.records.events import EventKind, emit
 from ninjax.side.updates import set_boosts, update_active_fields
 
@@ -16,6 +18,7 @@ from ninjax.side.updates import set_boosts, update_active_fields
 TYPE_MOVES = (160, 176, 487, 513, 571, 750)
 STAT_MOVES = (244, 379, 384, 385, 391, 470, 471, 683)
 COPY_MOVES = (102, 144, 166)
+COMPACT_SAVED_MOVES = os.environ.get('NINJAX_COMPACT_SAVED_MOVES') == '1'
 
 
 def can_change_type(state, player):
@@ -171,6 +174,11 @@ def _write_move_bank(state, player, bank):
 def _pack_bank(bank):
     """Store move leaves in one buffer while preserving float bit patterns."""
     leaves = jax.tree.leaves(bank)
+    if COMPACT_SAVED_MOVES:
+        return jnp.concatenate(tuple(
+            jax.lax.bitcast_convert_type(leaf.astype(jnp.uint8) if leaf.dtype == jnp.bool_ else leaf,
+                                         jnp.uint8).reshape(-1)
+            for leaf in leaves))
     return jnp.concatenate(tuple(
         jax.lax.bitcast_convert_type(leaf, jnp.int32).reshape(-1)
         if leaf.dtype == jnp.float32 else leaf.astype(jnp.int32).reshape(-1) for leaf in leaves))
@@ -182,21 +190,29 @@ def _unpack_bank(buffer, reference):
     offset = 0
     unpacked = []
     for leaf in leaves:
-        values = buffer[offset:offset + leaf.size].reshape(leaf.shape)
-        decoded = jax.lax.bitcast_convert_type(values, jnp.float32) if leaf.dtype == jnp.float32 else values.astype(leaf.dtype)
+        byte_width = leaf.dtype.itemsize if COMPACT_SAVED_MOVES else 1
+        values = buffer[offset:offset + leaf.size * byte_width]
+        if COMPACT_SAVED_MOVES:
+            values = values.reshape(leaf.shape + ((byte_width,) if byte_width > 1 else ()))
+            decoded = values.astype(jnp.bool_) if leaf.dtype == jnp.bool_ else jax.lax.bitcast_convert_type(values, leaf.dtype)
+        else:
+            values = values.reshape(leaf.shape)
+            decoded = jax.lax.bitcast_convert_type(values, jnp.float32) if leaf.dtype == jnp.float32 else values.astype(leaf.dtype)
         unpacked.append(decoded)
-        offset += leaf.size
+        offset += leaf.size * byte_width
     return jax.tree.unflatten(tree, unpacked)
 
 
 def _save_and_write_bank(state, player, bank, slots):
     """Save newly replaced slots and retain originals for already copied slots."""
-    current = state.active_moves(player)
+    compact = isinstance(state.team.moves, MoveSlots)
+    current = state.active_move_slots(player)
     v = state.volatile_status
     copied = v.properties.copied_slots[player]
-    original = _unpack_bank(state.original_moves[player], current)
+    original = state.original_moves[player] if compact else _unpack_bank(state.original_moves[player], current)
     saved = jax.tree.map(lambda previous, real: _choose_slots(copied, previous, real), original, current)
-    stored = state.original_moves.at[player].set(_pack_bank(saved))
+    stored = (jax.tree.map(lambda table, values: table.at[player].set(values), state.original_moves, saved)
+              if compact else state.original_moves.at[player].set(_pack_bank(saved)))
     slot = state.active_index[player, 0]
     live_uses = state.used_move_ids[player, slot]
     saved_uses = jnp.where(copied, state.original_used_move_ids[player], live_uses)
@@ -217,8 +233,9 @@ def restore_move_bank(state, player):
 
 def _restore_copied(state, player, copied):
     """Restore selected original move leaves on departure."""
-    current = state.active_moves(player)
-    original = _unpack_bank(state.original_moves[player], current)
+    compact = isinstance(state.team.moves, MoveSlots)
+    current = state.active_move_slots(player)
+    original = state.original_moves[player] if compact else _unpack_bank(state.original_moves[player], current)
     bank = jax.tree.map(lambda old, live: _choose_slots(copied, old, live), original, current)
     slot = state.active_index[player, 0]
     uses = jnp.where(copied, state.original_used_move_ids[player], state.used_move_ids[player, slot])
@@ -239,7 +256,7 @@ def _base_pp(move):
 def _copy_single_move(state, player, move, index, sketch):
     """Replace one slot using Mimic's temporary or Sketch's persistent policy."""
     new = move.replace(current_pp=_base_pp(move), max_pp=_base_pp(move), disabled=jnp.zeros_like(move.disabled))
-    original = state.active_moves(player)
+    original = state.active_move_slots(player)
     bank = jax.tree.map(lambda existing, replacement: existing.at[index].set(replacement), original, new)
     slots = jnp.arange(original.current_pp.shape[0]) == index
     state = jax.lax.cond(sketch, _write_move_bank_sketch, _save_and_write_bank, state, player, bank, slots)
@@ -259,7 +276,7 @@ def copy_move(state, player, ident):
     """Copy the opponent's most recently used eligible move."""
     target = 1-player
     own = state.active_move_field('identifier', player)[:, 0]
-    opponent = state.active_moves(target)
+    opponent = state.active_move_slots(target)
     last = state.volatile_status.move_history.last_move_id[target, 0]
     matching = opponent.identifier[:, 0] == last
     candidate = opponent[jnp.argmax(matching)]
@@ -275,7 +292,7 @@ def copy_move(state, player, ident):
 def _apply_transform(state, player):
     """Copy combat identity and stages while retaining the user's HP and item."""
     target = 1-player
-    bank = state.active_moves(target)
+    bank = state.active_move_slots(target)
     pp = jnp.minimum(5, _base_pp(bank))
     bank = bank.replace(current_pp=pp, max_pp=pp, disabled=jnp.zeros_like(bank.disabled))
     state = _save_and_write_bank(state, player, bank, jnp.ones(bank.current_pp.shape[0], bool))

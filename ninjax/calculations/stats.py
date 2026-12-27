@@ -89,7 +89,11 @@ class StatTable(ArrayTree):
 
 def boosted_stats_helper(stats, boosts, ignore_drops, ignore_boosts):
     """Apply stages after optionally ignoring negative or positive stages."""
-    boosts = boosts.normal_boosts
+    return apply_stat_stages(stats, boosts.normal_boosts, ignore_drops, ignore_boosts)
+
+
+def apply_stat_stages(stats, boosts, ignore_drops, ignore_boosts):
+    """Apply the shared stage rules to selected stats or whole stat vectors."""
     boosts = jnp.minimum(boosts, jnp.where(ignore_boosts, 0, 6))
     boosts = jnp.maximum(boosts, jnp.where(ignore_drops, 0, -6))
     return jnp.floor(stats * STAT_MULTIPLIER_LOOKUP[6 + boosts])

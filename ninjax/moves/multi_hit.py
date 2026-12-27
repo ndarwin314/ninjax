@@ -34,7 +34,7 @@ _HIT_LOOP_INVARIANT_FIELDS = (
 
 def do_damaging_move(
     key: chex.PRNGKey, state: BattleState, attacker_idx, move: Move, stat_index, boost_value,
-    *, hit_loop_eligible=True,
+    *, hit_loop_eligible=True, scalar_stats=False,
 ) -> Tuple[chex.PRNGKey, BattleState]:
     """Resolve a damaging move and finalize it once.
 
@@ -45,7 +45,7 @@ def do_damaging_move(
     ``hit_loop_eligible`` lets a batched caller exclude skipped lanes from
     the hit-loop continuation predicate.
     """
-    return resolve_multi_hit(key, state, attacker_idx, move, hit_loop_eligible=hit_loop_eligible)
+    return resolve_multi_hit(key, state, attacker_idx, move, hit_loop_eligible=hit_loop_eligible, scalar_stats=scalar_stats)
 
 
 def sample_hit_count(key, rule, ability, item):
@@ -80,7 +80,7 @@ def _check_multi_hit_accuracy(k, *, move, fields):
     return k, random.uniform(subkey) < move_accuracy_from_fields(move, *fields)[0]
 
 
-def _apply_multi_hit(args, *, move, index, contributors, attacker_idx, beat_up):
+def _apply_multi_hit(args, *, move, index, contributors, attacker_idx, beat_up, scalar_stats):
     """Apply this hit at its indexed base power."""
     key, state, hits = args
     power = jnp.where(move.escalating_power, move.base_power * (index+1), move.base_power)
@@ -88,7 +88,7 @@ def _apply_multi_hit(args, *, move, index, contributors, attacker_idx, beat_up):
     base_attack = state.team.stat_table.base_stats[attacker_idx, contributor, StatEnum.ATTACK]
     power = jnp.where(beat_up, 5 + base_attack // 10, power)
     one = move.replace(base_power=power)
-    key, state, _, _ = resolve_damaging_hit(key, state, attacker_idx, one, index)
+    key, state, _, _ = resolve_damaging_hit(key, state, attacker_idx, one, index, scalar_stats=scalar_stats)
     return key, state, hits + 1
 
 
@@ -102,7 +102,7 @@ def _record_multi_hit_miss(s, *, index, attacker_idx):
     return record_hit(s, index, 1-attacker_idx, HitOutcome.MISS)
 
 
-def _attempt_multi_hit(args, *, per_hit, index, move, beat_up, attacker_idx, contributors):
+def _attempt_multi_hit(args, *, per_hit, index, move, beat_up, attacker_idx, contributors, scalar_stats):
     """Check later-hit accuracy and apply its result."""
     key, state, hits = args
     # Read accuracy fields after the preceding hit, then roll only when needed.
@@ -122,6 +122,7 @@ def _attempt_multi_hit(args, *, per_hit, index, move, beat_up, attacker_idx, con
             contributors=contributors,
             attacker_idx=attacker_idx,
             beat_up=beat_up,
+            scalar_stats=scalar_stats,
         ),
         _identity,
         (key, state, hits),
@@ -149,13 +150,13 @@ def _restore_hit_loop_state(state, invariants):
     return state.replace(team=state.team.replace(moves=move_bank), **fields)
 
 
-def _attempt_loop_hit(loop, *, invariants, per_hit, move, beat_up, attacker_idx, contributors):
+def _attempt_loop_hit(loop, *, invariants, per_hit, move, beat_up, attacker_idx, contributors, scalar_stats):
     """Attempt the current hit with the full state, then advance the cursor."""
     index, (key, state, hits) = loop
     state = _restore_hit_loop_state(state, invariants)
     key, state, hits = _attempt_multi_hit(
         (key, state, hits), per_hit=per_hit, index=index, move=move,
-        beat_up=beat_up, attacker_idx=attacker_idx, contributors=contributors)
+        beat_up=beat_up, attacker_idx=attacker_idx, contributors=contributors, scalar_stats=scalar_stats)
     return index + 1, (key, _hit_loop_state(state), hits)
 
 
@@ -182,7 +183,7 @@ def _roll_self_effect(k, *, move):
     return k, random.uniform(subkey) < move.self_chance[0]
 
 
-def resolve_multi_hit(key, state: BattleState, attacker_idx, move: Move, *, hit_loop_eligible=True):
+def resolve_multi_hit(key, state: BattleState, attacker_idx, move: Move, *, hit_loop_eligible=True, scalar_stats=False):
     """Resolve up to ten eligible hits with a reduced state carry, then finalize once.
 
     A staged caller can suppress loop iterations for a lane whose result its
@@ -224,6 +225,7 @@ def resolve_multi_hit(key, state: BattleState, attacker_idx, move: Move, *, hit_
             beat_up=beat_up,
             per_hit=per_hit,
             contributors=contributors,
+            scalar_stats=scalar_stats,
         ),
         (jnp.int32(0), (key, _hit_loop_state(state), jnp.int32(0))),
     )

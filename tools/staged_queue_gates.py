@@ -15,7 +15,7 @@ def _read(operand, gate, annotate, label):
 
 
 def invoke(values, stages, setup_tree, continuation, *, variant,
-           move_gate=True, setup_mask=False, setup_idle=False, annotate=None, audit=None):
+           move_gate=True, setup_mask=False, setup_idle=False, release_carry=False, annotate=None, audit=None):
     """Run the staged scheduler with the selected continuation policy."""
     entry, queued, ending = stages
     names = tuple(name for name, _ in queued)
@@ -32,7 +32,16 @@ def invoke(values, stages, setup_tree, continuation, *, variant,
     if variant == "early" and not _read(values, continuation, annotate, "ninjax.queue_entry_check"):
         return optim.invoke_flat(values, ending, annotation=annotate)
     for index in range(6):
-        if move_gate:
+        eligible_move_lanes = None
+        if variant == "hybrid" and index < 2:
+            # Run the normal masked stages without transferring the move flag to
+            # the host. The setup-mask candidate adds an auxiliary flag leaf.
+            values = optim.invoke_flat(values, queued[:1], annotation=annotate)
+            if setup_mask:
+                values, _ = split_move_flag(values)
+            values = optim.invoke_flat(values, queued[1:], annotation=annotate)
+            active = None
+        elif move_gate:
             carry = values
             values = optim.invoke_flat(values, queued[:1], annotation=annotate)
             if setup_mask:
@@ -48,6 +57,12 @@ def invoke(values, stages, setup_tree, continuation, *, variant,
             else:
                 branch = values[branch_index]
                 active = _read((branch,), moves._has_move, annotate, "ninjax.move_check")
+            if audit is not None:
+                with annotate("ninjax.diagnostic_move_lanes") if annotate else nullcontext():
+                    eligible_move_lanes = int((jax.device_get(values[branch_index]) == 0).sum())
+            # The idle path above is the last possible consumer of the old carry.
+            if release_carry:
+                del carry
             if active:
                 values = optim.invoke_flat(values, queued[1:stop], annotation=annotate)
             values = optim.invoke_flat(values, queued[stop:], annotation=annotate)
@@ -55,10 +70,11 @@ def invoke(values, stages, setup_tree, continuation, *, variant,
             active = None
             values = optim.invoke_flat(values, queued, annotation=annotate)
         check = index == 1 or (variant == "early" and index == 0) or (
-            variant in ("tail", "early") and 2 <= index < 5)
+            variant in ("tail", "early", "hybrid") and 2 <= index < 5)
         needs_more = _read(values, continuation, annotate, "ninjax.continuation_check") if check else None
         if audit is not None:
-            audit.append({"pass": index + 1, "has_move": active, "needs_more": needs_more})
+            audit.append({"pass": index + 1, "has_move": active, "needs_more": needs_more,
+                          "eligible_move_lanes": eligible_move_lanes})
         if needs_more is False:
             break
     return optim.invoke_flat(values, ending, annotation=annotate)

@@ -15,7 +15,7 @@ from ninjax.calculations.damage import (
     hit_type_effectiveness,
 )
 from ninjax.calculations.modifiers import chain_modifier
-from ninjax.calculations.stats import raw_boosted_stats
+from ninjax.calculations.stats import apply_stat_stages, raw_boosted_stats
 from ninjax.enums.abilities import AbilityEnum
 from ninjax.enums.items import ItemEnum
 from ninjax.enums.moves import HitRule, MoveFlags, MoveType, OffensiveStatOwner, MoveResult, PowerRule
@@ -137,7 +137,7 @@ def _no_power_roll(key):
     return key, jnp.bool_(False)
 
 
-def resolve_damaging_hit(key, state: BattleState, attacker_idx, move: Move, hit_index=0):
+def resolve_damaging_hit(key, state: BattleState, attacker_idx, move: Move, hit_index=0, *, scalar_stats=False):
     """Apply one hit; return key, state, calculated damage and defender snapshot.
 
     Calculated damage has shape (1,) and can exceed the recipient's HP.
@@ -280,15 +280,20 @@ def resolve_damaging_hit(key, state: BattleState, attacker_idx, move: Move, hit_
     offensive_stat = jnp.where(wonder & (move.identifier == 776), StatEnum.SPECIAL_DEFENSE, move.offensive_stat)
     move = move.replace(offensive_stat=offensive_stat)
     boosts = state.boosts
-    attacker_stats, defender_stats = raw_boosted_stats(
-        raw_stats,
-        boosts,
-        attacker_idx,
-        (attacker.ability==AbilityEnum.UNAWARE) | move.ignore_defensive,
-        hit_defender.ability==AbilityEnum.UNAWARE,
-        is_crit,
-        offensive_owner=jnp.where(move.identifier[0] == 492, OffensiveStatOwner.TARGET, OffensiveStatOwner.USER)
-    )
+    attacker_unaware = (attacker.ability == AbilityEnum.UNAWARE) | move.ignore_defensive
+    defender_unaware = hit_defender.ability == AbilityEnum.UNAWARE
+    if scalar_stats:
+        owner = jnp.where(move.identifier[0] == 492, 1 - attacker_idx, attacker_idx)
+        attack = (owner, move.offensive_stat)
+        defense = (1 - attacker_idx, move.defensive_stat)
+        attacker_stats = apply_stat_stages(raw_stats[attack], boosts.normal_boosts[attack],
+                                           is_crit | defender_unaware, defender_unaware)
+        defender_stats = apply_stat_stages(raw_stats[defense], boosts.normal_boosts[defense],
+                                           attacker_unaware, is_crit | attacker_unaware)
+    else:
+        attacker_stats, defender_stats = raw_boosted_stats(
+            raw_stats, boosts, attacker_idx, attacker_unaware, defender_unaware, is_crit,
+            offensive_owner=jnp.where(move.identifier[0] == 492, OffensiveStatOwner.TARGET, OffensiveStatOwner.USER))
 
 
     offensive_modifier = stat_modifier(state, attacker_idx, move.offensive_stat, weather, eviolite=False)
@@ -312,6 +317,7 @@ def resolve_damaging_hit(key, state: BattleState, attacker_idx, move: Move, hit_
         state.volatile_status.ability_state.flash_fire[attacker_idx],
         offensive_modifier=offensive_modifier, defensive_modifier=defensive_modifier,
         stakeout_boost=state.volatile_status.entry_turn[1 - attacker_idx, 0] == state.turn_number,
+        scalar_stats=scalar_stats,
     )
 
     screen = jnp.where(move.move_type == MoveType.PHYSICAL, state.side_conditions.reflect[1-attacker_idx, 0] > 0,

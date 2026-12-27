@@ -1,6 +1,9 @@
 # Generic move construction
 
-Caller-provided `Pokemon` objects contain `Move` structs. Scalar metadata uses
+Caller-provided `Pokemon` objects normally contain `Move` structs. The
+[shared catalogue](../shared-move-catalogue.md#using-the-implementation)
+option converts a complete team to `MoveSlots` before reset. Use the same
+catalogue for every team in a batch, including replacements. Scalar metadata uses
 the same shape as `current_pp`: normally `(2, 6, 4, 1)` for a pair of teams.
 Paired stat-index/stage fields (`boost_*`, `self_*`, `secondary_*`) accept vectors
 of up to seven changes and are padded to `(2, 6, 4, 7)`. Zero stages disable

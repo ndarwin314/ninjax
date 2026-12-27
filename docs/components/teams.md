@@ -10,6 +10,10 @@ engine vocabulary when using catalogue mechanics.
 
 ## Loaders
 
+- [Shared catalogue construction](../../ninjax/teams/move_catalogue.py)
+  interns canonical and synthetic definitions. [State conversion](../../ninjax/teams/catalogue_state.py)
+  converts teams before reset or complete battles including their history.
+  See [catalogue usage](../shared-move-catalogue.md#using-the-implementation).
 - [`teams.construction`](../../ninjax/teams/construction.py) builds individual
   moves with `make_move(name)` and projects trace-derived teams with
   `make_sandbox_teams(reference)`. Named moves outside the

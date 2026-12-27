@@ -139,7 +139,7 @@ def instruct_batch(args, cpu, gpu):
         history = volatile.move_history.replace(last_move_id=volatile.move_history.last_move_id.at[1, 0].set(33))
         episode = episode.replace(battle=battle.replace(
             team=team.replace(moves=bank), volatile_status=volatile.replace(move_history=history)))
-        return jax.device_put(bench.stack([(episode, action)] * args.width), gpu)
+        return jax.device_put(bench.repeat_lanes(bench.stack([(episode, action)]), args.width, 1), gpu)
 
 
 def check_instruct(result, output_tree, width):
