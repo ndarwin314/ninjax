@@ -5,7 +5,7 @@ import pytest
 
 from ninjax.ability_effects import worry_seed
 from ninjax.enums.abilities import AbilityEnum as A
-from unit_tests.test_battle import neutral_type
+from unit_tests.battle.test_battle import neutral_type
 
 
 @pytest.mark.jit

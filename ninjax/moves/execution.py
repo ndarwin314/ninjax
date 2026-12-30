@@ -610,17 +610,29 @@ def _execute_selected_or_called_move(key, state, player, move_index, sleep_talk,
     key, state = jax.lax.cond(ready & ~failed,
         partial(dispatch_selected_move, continued=continued, caller_bypass=caller_bypass), _unchanged_selected_move,
         key, state, player, selected)
-    state = jax.lax.cond(install, partial(_remember_called_continuation, player=player,
-        index=selected, called=called), _identity, state)
-    state = jax.lax.cond(install,
+    return _finish_called_move(key, state, player, selected, ready, install, called, slot,
+                               original, old_move, old_override, sleep_talk)
+
+
+def _finish_called_move(key, state, player, selected, ready, install, called, slot,
+                        original, old_move, old_override, sleep_talk):
+    """Restore caller bookkeeping without selecting the event history.
+
+    Leppa runs after restoring the caller slot and may append an item event.
+    Keep that writer, including any speculative gate, through context cleanup.
+    """
+    core = jax.lax.cond(install, partial(_remember_called_continuation, player=player,
+        index=selected, called=called), _identity, state.core())
+    core = jax.lax.cond(install,
         partial(_restore_copycat, player=player, slot=slot, index=selected,
                 original=original, identifier=called.identifier[0], old_move=old_move),
-        _identity, state)
-    state = leppa_berry(state, player)
-    return key, jax.lax.cond(
+        _identity, core)
+    state = leppa_berry(core.replace(events=state.events), player)
+    core = jax.lax.cond(
         (sleep_talk & ready) | install,
         partial(_restore_sleep_talk_context, old_move=old_move, player=player, old_override=old_override),
-        _identity, state)
+        _identity, state.core())
+    return key, core.replace(events=state.events)
 
 
 def _identity_move(data, candidate):

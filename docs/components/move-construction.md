@@ -1,7 +1,7 @@
 # Generic move construction
 
 Caller-provided `Pokemon` objects normally contain `Move` structs. The
-[shared catalogue](../shared-move-catalogue.md#using-the-implementation)
+[shared catalogue](../experiments/shared-move-catalogue.md#using-the-implementation)
 option converts a complete team to `MoveSlots` before reset. Use the same
 catalogue for every team in a batch, including replacements. Scalar metadata uses
 the same shape as `current_pp`: normally `(2, 6, 4, 1)` for a pair of teams.

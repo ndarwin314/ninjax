@@ -4,8 +4,8 @@ import jax.numpy as jnp
 
 from ninjax.side.faint_effects import resolve_faints
 from ninjax.side.hp_effects import take_damage_value
-from unit_tests.test_battle import neutral_type
-from unit_tests.test_destiny_bond import bonded
+from unit_tests.battle.test_battle import neutral_type
+from unit_tests.battle.test_destiny_bond import bonded
 
 
 def test_faint_resolution_trace(neutral_type):

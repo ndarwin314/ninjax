@@ -17,7 +17,7 @@ from ninjax.side.hp_effects import take_damage_value
 from ninjax.side.status_effects import set_status
 from ninjax.side.updates import add_boosts, clear_volatile_status
 from ninjax.tree import stack
-from unit_tests.test_battle import neutral_type
+from unit_tests.battle.test_battle import neutral_type
 
 
 @pytest.mark.jit

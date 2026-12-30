@@ -123,3 +123,7 @@ class EpisodeState(struct.PyTreeNode):
     selected: jax.Array
     revealed: jax.Array
     revealed_moves: jax.Array
+
+    def core(self):
+        """Drop transition rows from a decision snapshot, preserving the PRNG key."""
+        return self if self.battle.events is None else self.replace(battle=self.battle.core())

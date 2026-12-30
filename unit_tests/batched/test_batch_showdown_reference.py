@@ -6,7 +6,7 @@ import pytest
 
 from ninjax.calculations.type_effectiveness import calculate_effectiveness_multiplier
 from ninjax.enums.pokemon import Type
-from unit_tests.test_showdown_reference import GAMES
+from unit_tests.reference.test_showdown_reference import GAMES
 
 
 @pytest.mark.parametrize('game', GAMES, ids=lambda g: str(g['seed']))

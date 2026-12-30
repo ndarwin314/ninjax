@@ -1,5 +1,6 @@
 """Item mutations and update hooks built on basic state writes."""
 from functools import partial
+import os
 
 import jax
 import jax.numpy as jnp
@@ -12,7 +13,8 @@ from ninjax.enums.moves import MoveFlags, MoveType
 from ninjax.enums.pokemon import StatEnum as S, Status, Type
 from ninjax.item_rules import item_is_suppressed
 from ninjax.knowledge import remember_ability, remember_item
-from ninjax.records.events import Cause, EventKind, emit
+from ninjax.records.events import Cause, EventKind, RECORD_EVENTS, emit
+from ninjax.records.pending import commit_pending, empty_pending
 from ninjax.side.queries import (
     ability_against_move,
     berry_allowed,
@@ -22,6 +24,8 @@ from ninjax.side.queries import (
     item_transfer_allowed,
 )
 from ninjax.side.updates import add_boosts, set_boosts, update_active_fields
+
+ITEM_EVENT_DELTAS = RECORD_EVENTS and os.environ.get('NINJAX_ITEM_EVENT_DELTAS', '1') == '1'
 
 
 def _status_berry_cure(s, *, player, lum, confused):
@@ -708,7 +712,11 @@ def _apply_hit_item_once(carry, *, attacker, move, damage, effectiveness):
 
 
 def after_hit(state, attacker, move, damage, effectiveness):
-    """Activate a held item after eligible damage reaches its holder."""
+    """Activate a held item after damage using a bounded ordered event delta.
+
+    A holder has at most one of these items. Consumption emits one row,
+    followed by at most two stat rows for Weakness Policy or one for Bulb.
+    """
     target = 1 - attacker
     item = state.active_field('item', target)[0]
     live = state.active_field('current_hp', target)[0] > 0
@@ -716,9 +724,14 @@ def after_hit(state, attacker, move, damage, effectiveness):
     policy = (item == I.WEAKNESS_POLICY) & (jnp.asarray(effectiveness).reshape(()) > 1)
     bulb = (item == I.ABSORB_BULB) & (move.type[0] == Type.WATER)
     # The single-pass loop skips the stateful callback when no lane needs it.
+    if ITEM_EVENT_DELTAS:
+        history = state.events
+        state = state.replace(events=empty_pending(3))
     _, state = jax.lax.while_loop(
         _hit_item_pending,
         partial(_apply_hit_item_once, attacker=attacker, move=move, damage=damage, effectiveness=effectiveness),
         (live & damaged & (policy | bulb), state),
     )
+    if ITEM_EVENT_DELTAS:
+        state = state.replace(events=commit_pending(history, state.events))
     return state

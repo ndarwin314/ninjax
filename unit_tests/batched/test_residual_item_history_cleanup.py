@@ -1,0 +1,109 @@
+"""Compare cleanup paths with ordered full-history mechanics across lanes."""
+from functools import partial
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+import pytest
+
+from ninjax.battle import residuals
+from ninjax.enums.abilities import AbilityEnum
+from ninjax.enums.field import Weather, WeatherEnum
+from ninjax.enums.items import ItemEnum
+from ninjax.enums.pokemon import Status, Type
+from ninjax.records.events import gate_events
+from ninjax.side import item_effects
+from ninjax.side.updates import update_active_fields
+from unit_tests.battle.test_battle import neutral_type
+from unit_tests.batched.test_pending_finish import _prepare_lane
+
+
+def _history(state, lane):
+    """Mix empty, nearly full and full histories with distinct stale slots."""
+    event = state.events
+    capacity = event.data.shape[0]
+    counts = jnp.array([0, capacity - 1, capacity, capacity // 2], jnp.int32)
+    event = event.replace(data=jnp.full_like(event.data, 19 + lane),
+                          hp_fraction_change=jnp.full_like(event.hp_fraction_change, -.25),
+                          apparent_slot=jnp.full_like(event.apparent_slot, -5),
+                          apparent_switch_to=jnp.full_like(event.apparent_switch_to, -7),
+                          count=counts[(lane // 2) % 4], overflow=(lane // 8) % 2 == 1)
+    return gate_events(state.replace(events=event), lane % 2 == 0)
+
+
+def _ability_lane(state, lane):
+    """Create one speed booster and one hydration holder in opposite orders."""
+    player = (lane // 2) % 2
+    for offset in (0, 1):
+        target = (player + offset) % 2
+        ability = jnp.where(offset == 0, AbilityEnum.SPEED_BOOST, AbilityEnum.HYDRATION)
+        status = jnp.where(offset == 0, Status.NONE, Status.BURN)
+        state = update_active_fields(state, target, ability=ability[None], status=status[None])
+    state = state.replace(weather=Weather(jnp.int32(WeatherEnum.RAIN), jnp.int32(3)),
+                          turn_number=jnp.int32(4))
+    return _history(state, lane)
+
+
+def _item_lane(state, lane):
+    """Alternate active holder, item eligibility and full queue behavior."""
+    target = (lane // 2) % 2
+    item = jnp.where((lane // 4) % 2 == 0, ItemEnum.WEAKNESS_POLICY, ItemEnum.ABSORB_BULB)
+    state = update_active_fields(state, target, item=item[None])
+    return _history(state, lane)
+
+
+def _hp(state, lane, key):
+    """Run one residual phase including the holder ordering."""
+    del key
+    phase = jnp.asarray(residuals.ResidualHPPhase.LEECH_SEED, jnp.int32)
+    order = jnp.stack(((lane // 2) % 2, 1 - (lane // 2) % 2))
+    return residuals._run_two_holder_hp_phase(state, phase, order)
+
+
+def _abilities(state, lane, key):
+    """Run status cures and Speed Boost while retaining explicit lane keys."""
+    order = jnp.stack(((lane // 2) % 2, 1 - (lane // 2) % 2))
+    return residuals.residual_abilities(key, state, order=order)
+
+
+def _item(state, lane, key):
+    """Apply a Water hit to each target with eligible and ineligible damage."""
+    del key
+    target = (lane // 2) % 2
+    move = state.active_moves(1 - target, 0).replace(type=jnp.array([Type.WATER]))
+    damage = jnp.where((lane // 8) % 2 == 0, 25, 0)
+    return item_effects.after_hit(state, 1 - target, move, damage, jnp.float32(2))
+
+
+def _execute_flat(*leaves, tree, function):
+    """Keep Move validation away from JAX placeholder inputs."""
+    states, lanes, keys = jax.tree.unflatten(tree, leaves)
+    result = jax.vmap(function)(states, lanes, keys)
+    return tuple(jax.tree.leaves(result))
+
+
+@pytest.mark.parametrize('kind', ['hp', 'abilities', 'item'])
+def test_residual_item_delta_matches_history(neutral_type, monkeypatch, kind):
+    """Compare both variants, including event padding, gates, overflow and keys."""
+    key, state = neutral_type
+    lanes = jnp.arange(16, dtype=jnp.int32)
+    prepare = {'hp': _prepare_lane, 'abilities': _ability_lane, 'item': _item_lane}[kind]
+    states = jax.vmap(prepare, in_axes=(None, 0))(state, lanes)
+    if kind == 'hp':
+        states = jax.vmap(_history)(states, lanes)
+    keys = jax.vmap(jax.random.fold_in, in_axes=(None, 0))(key, lanes)
+    leaves, tree = jax.tree.flatten((states, lanes, keys))
+    function = {'hp': _hp, 'abilities': _abilities, 'item': _item}[kind]
+    module, flag = ((item_effects, 'ITEM_EVENT_DELTAS') if kind == 'item'
+                    else (residuals, 'RESIDUAL_EVENT_DELTAS'))
+    outputs = []
+    for enabled in (False, True):
+        monkeypatch.setattr(module, flag, enabled)
+        jax.clear_caches()
+        result = jax.jit(partial(_execute_flat, tree=tree, function=function))(*leaves)
+        outputs.append(jax.block_until_ready(result))
+    assert len(outputs[0]) == len(outputs[1])
+    for actual, expected in zip(outputs[1], outputs[0], strict=True):
+        if jax.dtypes.issubdtype(actual.dtype, jax.dtypes.prng_key):
+            actual, expected = jax.random.key_data(actual), jax.random.key_data(expected)
+        np.testing.assert_array_equal(actual, expected)

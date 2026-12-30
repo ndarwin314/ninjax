@@ -20,11 +20,11 @@ from tools import benchmark_move_pipeline as moves
 from tools import benchmark_staged_candidates as saved
 from tools import benchmark_staged_optimizations as optim
 from tools import benchmark_staged_step as bench
-from tools import staged_action_gate_candidates as actions
-from tools import staged_condition_event_candidate as conditions
-from tools import staged_field_gate_candidate as field
-from tools import staged_prepare_gate_candidate as prepare
-from tools import staged_setup_mask_candidate as setup
+from tools.staged import staged_action_gate_candidates as actions
+from tools.staged import staged_condition_event_candidate as conditions
+from tools.staged import staged_field_gate_candidate as field
+from tools.staged import staged_prepare_gate_candidate as prepare
+from tools.staged import staged_setup_mask_candidate as setup
 
 jax = bench.jax
 EVENT_STAGES = ("prepare", "setup_action", "retire_action", "finish")

@@ -13,7 +13,7 @@ from types import SimpleNamespace
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tools import benchmark_staged_step as bench
 from tools import benchmark_staged_optimizations as optim
-from tools.staged_route_experiments import route_adapter
+from tools.staged.staged_route_experiments import route_adapter
 from ninjax.records.events import EventKind
 
 jax = bench.jax
@@ -243,7 +243,7 @@ def candidate_path(variant, width):
 def compiler(variant):
     """Get the owning candidate module without importing unrelated experiments."""
     name, module = SPEC[variant]
-    return name, import_module("tools." + module)
+    return name, import_module("tools.staged." + module)
 
 
 def adapter_name(variant):
@@ -363,7 +363,7 @@ def replay_width(variant, args, report, device, settings, metadata):
 
 def probe_secondary(args, report, device, metadata):
     """Compare inactive-lane metadata while keeping the deployed executable fixed."""
-    module = import_module("tools.staged_secondary_candidates")
+    module = import_module("tools.staged.staged_secondary_candidates")
     tree, snapshots = read_pickle(PRIOR / "damage-replay.cases.pickle")
     packed, prior_output = snapshots["original"]
     values = optim.unpack_device_leaves(packed, device)

@@ -9,6 +9,7 @@ from contextlib import contextmanager
 import ctypes
 from functools import partial
 import gc
+import hashlib
 import inspect
 import os
 from pathlib import Path
@@ -29,11 +30,12 @@ from jax import lax
 import jax.numpy as jnp
 import numpy as np
 
-from ninjax.battle import actions as action_engine, scheduler
+from ninjax.battle import actions as action_engine, rollback, scheduler
 from ninjax.battle.environment import Battle
 from ninjax.battle.types import BattleAction, Phase, Transformation
 from ninjax.moves import execution, routing
-from ninjax.records.events import CAPACITY, PACKED_EVENTS, RECORD_EVENTS, EventBuffer, TransitionEvents, unpack_data
+from ninjax.records.events import CAPACITY, PACKED_EVENTS, RECORD_EVENTS, EventBuffer, TransitionEvents, gate_events, unpack_data
+from ninjax.records.pending import commit_pending, empty_pending
 from ninjax.tree import stack
 from tools.benchmark_execution import _arguments, _report, _watch_rss
 from tools.benchmark_gpu_telemetry import GpuTelemetry
@@ -41,6 +43,8 @@ from tools.execution_benchmark import _cases, _latency, _throughput
 
 
 STAGE_TIMEOUT_SECONDS = 600
+EVENT_ROLLBACK = os.environ.get("NINJAX_BENCH_EVENT_ROLLBACK") == "1"
+CORE_ROLLBACK = os.environ.get("NINJAX_BENCH_CORE_ROLLBACK", "0" if EVENT_ROLLBACK else "1") == "1"
 
 
 def stage_of(function, name, signature, first, stop=None, tail=""):
@@ -66,17 +70,8 @@ begin_turn = stage_of(
     scheduler.advance_turn, "begin_turn", "state, actions",
     "select = _queue_actions", "resolve = _resolve_queued_action", "    return state, finished_replacement\n",
 )
-setup_queued = stage_of(
-    scheduler._execute_queued_action, "setup_queued", "current",
-    "request = current.battle.instruct_request", "key, battle = lax.cond(can_act",
-    "    return (current, battle_with_context, chosen, player, can_act, original, dancing, "
-    "bound_slot, continuation_id, instructed)\n",
-)
-complete_queued = stage_of(
-    scheduler._execute_queued_action, "complete_queued",
-    "current, key, battle, chosen, player, can_act, original, dancing, bound_slot, continuation_id, instructed",
-    "called = battle.volatile_status.called_move",
-)
+setup_queued = scheduler._prepare_queued_action
+complete_queued = scheduler._complete_queued_action
 normalize_queued = stage_of(
     scheduler._dispatch_queued_action, "normalize_queued", "b, chosen, player",
     "applied = (chosen.transformation", "return step_action", "    return chosen\n",
@@ -126,14 +121,15 @@ def setup_action(data):
     state, finished_replacement, valid, accepted = data
     work = ((state.cursor < 2) | (state.battle.instruct_request.player >= 0))
     work &= accepted & (state.battle.winner < 0) & ~jnp.any(state.acting_player_mask)
-    current, context, chosen, player, can_act, original, dancing, bound_slot, continuation_id, instructed = setup_queued(state)
+    before, context, chosen, *tail = setup_queued(state, enabled=work)
+    player, can_act = tail[:2]
     dispatch = normalize_queued(context, chosen, player)
     context = lax.cond(work & can_act, action_context, keep_turn, context, player)
     branch, release = action_selection(context, dispatch, player, switch_committed=True)
     branch = jnp.where(work & can_act & (dispatch.transformation == Transformation.NONE), branch, -1)
-    prepared = (current, chosen, player, can_act, original, dancing, bound_slot, continuation_id, instructed)
-    metadata = (state, prepared, work, finished_replacement, valid, accepted, dispatch, branch, release)
-    return metadata, current.key, context
+    prepared = (before, chosen, *tail)
+    metadata = (state.core(), prepared, work, finished_replacement, valid, accepted, dispatch, branch, release)
+    return metadata, before[0].key, context
 
 
 # Extract continuations immediately before and after each large nested call.
@@ -157,9 +153,7 @@ finish_use = stage_of(execution.move_used, "finish_use",
 prepare_call = stage_of(execution._execute_selected_or_called_move, "prepare_call",
     "key, state, player, move_index, sleep_talk, continued", "old_move = ", "key, state = jax.lax.cond(ready & ~failed",
     "    return key, state, (selected, ready, failed, caller_bypass, install, called, slot, original, old_move, old_override)\n")
-finish_call = stage_of(execution._execute_selected_or_called_move, "finish_call",
-    "key, state, player, selected, ready, install, called, slot, original, old_move, old_override, sleep_talk",
-    "state = jax.lax.cond(install, partial(_remember_called_continuation")
+finish_call = execution._finish_called_move
 
 prepare_dispatch = stage_of(execution.dispatch_selected_move, "prepare_dispatch",
     "key, state, attacker_index, move_index, continued, caller_bypass", "struggle = ",
@@ -191,15 +185,32 @@ def _keep_state(state, *_):
     return state
 
 
+def _snapshot(key, state):
+    """Keep only core leaves in speculative snapshots when writes are gated."""
+    return rollback.snapshot(key, state) if CORE_ROLLBACK else (key, state)
+
+
+def _write_if(state, accepted):
+    """Use the final acceptance predicate for writes in this region."""
+    return gate_events(state, accepted) if CORE_ROLLBACK else state
+
+
+def _public_history(state):
+    """Drop the lane predicate before returning to shared stage interfaces."""
+    return state.replace(events=state.events.history()) if CORE_ROLLBACK else state
+
+
 def attempt(data):
     """Prepare the attempted action and handle interruptions before spending PP."""
     metadata, key, state = data
     dispatch, branch, continued = metadata[-3:]
     player = metadata[1][2]
+    before = _snapshot(key, state)
+    state = _write_if(state, branch == 0)
     key, state, attempt_context = prepare_attempt(key, state, player, dispatch.index, False, continued)
     # Compute the attempt speculatively; lanes outside the move branch retain
     # their original state and key for switch, recharge, or no action.
-    return metadata, data[1:], key, state, attempt_context
+    return metadata, before, key, state, attempt_context
 
 
 def select_move(data):
@@ -211,10 +222,12 @@ def select_move(data):
     key, state = lax.cond(interrupted.reshape(()), partial(action_engine.move_interrupted,
                           move=selected, struggle=struggle), _keep_args, key, state, player, index)
     move_used = (branch == 0) & ~interrupted.reshape(())
-    before_use = (key, state)
+    before_use = _snapshot(key, state)
+    state = _write_if(state, move_used)
     key, state, sleep_talk = prepare_use(key, state, player, index, continued, struggle)
     key, state, call = prepare_call(key, state, player, index, sleep_talk, continued)
-    before_dispatch = (key, state)
+    before_dispatch = _snapshot(key, state)
+    state = _write_if(state, move_used & call[1] & ~call[2])
     key, state, dispatch = prepare_dispatch(key, state, player, call[0], continued, call[3])
     call_runs = move_used & call[1] & ~call[2]
     ready = call_runs & dispatch[-1]
@@ -228,16 +241,19 @@ def route_hit(data):
     """Resolve reflected and delayed moves, then accuracy and hit routing."""
     context, key, state, effects = data
     player = context[0][1][2]
-    before_effects = (key, state)
+    before_effects = _snapshot(key, state)
+    state = _write_if(state, effects)
     key, state, (player, move, event_context, delayed) = prepare_effects(key, state, player, context[-1][0])
     key, state = lax.cond(delayed, routing._schedule_delayed_move, _keep_args, key, state, player, move)
-    before_accuracy = (key, state)
+    before_accuracy = _snapshot(key, state)
+    state = _write_if(state, effects & ~delayed)
     key, state, ready, absorption = prepare_accuracy(key, state, player, move)
-    before_hit = (key, state)
+    before_hit = _snapshot(key, state)
+    state = _write_if(state, effects & ~delayed & ready)
     key, state, hit = prepare_hit(key, state, player, move, absorption)
     # Use the post-accuracy move for Fling and the routed metadata for hits.
     route = (before_effects, before_accuracy, before_hit, player, move, event_context, delayed, effects, ready, hit)
-    return (context, route), key, state
+    return (context, route), key, _public_history(state)
 
 
 def damage(data):
@@ -268,6 +284,36 @@ def _choose_pair(enabled, updated, old):
     return jax.tree.map(partial(jnp.where, enabled), updated, old)
 
 
+def _select_hit_history(effects, delayed, ready, current, before_effects, before_accuracy, before_hit):
+    """Choose the last surviving history among the three nested rollback gates."""
+    index = jnp.select((~effects, delayed, ~ready), (0, 1, 2), default=3)
+    return jax.tree.map(partial(lax.select_n, index), before_effects, before_accuracy, before_hit, current)
+
+
+def _finalize_hit_deferred_history(key, state, before_effects, before_accuracy, before_hit,
+                                   player, immediate, event_context, delayed, effects, ready):
+    """Select history once after the core rollbacks and the optional Fling event.
+
+    Release can emit at most one item event. Capture it separately because its
+    state mutation sits between the inner and outer rollback gates. The release
+    helper reads battle fields, not previously recorded history.
+    """
+    current = state.events
+    key, state = rollback.choose_core(ready, (key, state), before_hit)
+    state = state.replace(events=empty_pending(1))
+    state = lax.cond(effects & ~delayed, routing.release_fling_item, _keep_state,
+                     state, player, immediate.flung_item[0])
+    pending = state.events
+    state = state.replace(events=current)
+    key, state = rollback.choose_core(~delayed, (key, state), before_accuracy)
+    state = state.replace(event_context=event_context)
+    key, state = rollback.choose_core(effects, (key, state), before_effects)
+    history = _select_hit_history(effects, delayed, ready, current, before_effects[1].events,
+                                  before_accuracy[1].events, before_hit[1].events)
+    history = commit_pending(history, pending)
+    return key, state.replace(events=history)
+
+
 def finalize_hit(data):
     """Complete absorption, forced switches, Fling and the event-context restore."""
     context, key, state = data
@@ -281,12 +327,31 @@ def finalize_hit(data):
         key, state, player, move, stat, boost)
     key, state = lax.cond(run_hit, finish_hit, _keep_args, key, state, player, move,
                           branch, forced, parting, move.identifier[0])
+    commit = hit_commit()
+    key, state = commit(key, state, before_effects, before_accuracy, before_hit,
+                        player, immediate, event_context, delayed, effects, ready)
+    return move_context, key, state
+
+
+def hit_commit():
+    """Select the same rollback implementation for plain and forced-switch stages."""
+    if CORE_ROLLBACK:
+        return _finalize_hit_gated
+    return _finalize_hit_deferred_history if EVENT_ROLLBACK else _finalize_hit_original
+
+
+_finalize_hit_gated = rollback.finalize_hit
+
+
+def _finalize_hit_original(key, state, before_effects, before_accuracy, before_hit,
+                           player, immediate, event_context, delayed, effects, ready):
+    """Apply each original rollback gate to the entire state and key."""
     key, state = _choose_pair(ready, (key, state), before_hit)
     state = lax.cond(effects & ~delayed, routing.release_fling_item, _keep_state, state, player, immediate.flung_item[0])
     key, state = _choose_pair(~delayed, (key, state), before_accuracy)
     state = state.replace(event_context=event_context)
     key, state = _choose_pair(effects, (key, state), before_effects)
-    return move_context, key, state
+    return key, state
 
 
 def finalize_move(data):
@@ -297,15 +362,20 @@ def finalize_move(data):
     player = metadata[1][2]
     index, struggle, selected_move, interrupted = attempt_context
     selected, ready, failed, _, install, called, slot, original, old_move, old_override = call
+    choose = rollback.choose_core if CORE_ROLLBACK else _choose_pair
+    move_used = (branch == 0) & ~interrupted.reshape(())
+    state = _write_if(state, move_used & ready & ~failed)
     key, state = finish_dispatch(key, state, player, continued, *dispatch)
-    key, state = _choose_pair(ready & ~failed, (key, state), before_dispatch)
+    key, state = choose(ready & ~failed, (key, state), before_dispatch)
+    state = _write_if(state, move_used)
     key, state = finish_call(key, state, player, selected, ready, install, called, slot, original,
                              old_move, old_override, sleep_talk)
     key, state = finish_use(key, state, player, continued, struggle)
-    key, state = _choose_pair(~interrupted.reshape(()), (key, state), before_use)
+    key, state = choose(~interrupted.reshape(()), (key, state), before_use)
+    state = _write_if(state, branch == 0)
     key, state = finish_attempt(key, state, player, index, continued, struggle, selected_move, interrupted)
-    key, state = _choose_pair(branch == 0, (key, state), before)
-    return metadata, key, state
+    key, state = choose(branch == 0, (key, state), before)
+    return metadata, key, _public_history(state)
 
 
 def dispatch_other(data):
@@ -329,9 +399,10 @@ def accept_action(args, _):
     return complete_queued(*args)
 
 
-def reject_action(_, state):
-    """Keep the queued-loop input when its lane has no work."""
-    return state
+def reject_action(completed, state):
+    """Restore the original core with the unchanged live event history."""
+    history = completed[2].events
+    return state.replace(battle=state.battle.replace(events=history))
 
 
 def retire_action(data):
@@ -477,14 +548,31 @@ def step_stages(env):
     )
 
 
-def compile_stages(stages, *, options, report, arguments, archive=None, lower_stage=None):
+def compile_stages(stages, *, options, report, arguments, archive=None, lower_stage=None, stage_pool=None):
     """Compile the full graph one stage at a time with live GPU intermediates."""
+    checkpoint = getattr(options, "checkpoint", None)
     executables = []
     values, tree = jax.tree.flatten(arguments)
     for group in stages:
         compiled = []
         for function in group:
             name = getattr(function, "func", function).__name__
+            if stage_pool is not None:
+                if archive is not None:
+                    raise ValueError("Cannot archive shared stage adapters")
+                shared = stage_pool.lookup(name, tree, values)
+                if shared is not None:
+                    executable, tree, row = shared
+                    report["stages"][name] = row
+                    compiled.append((name, executable))
+                    values = jax.block_until_ready(executable(*values))
+                    if name == "setup_action":
+                        values = values[:-1]
+                    if checkpoint:
+                        checkpoint("stage_pool_ready", stage=name, **row)
+                    continue
+            if checkpoint:
+                checkpoint("stage_lower_start", stage=name)
             start = time.perf_counter()
             adapter = None
             if lower_stage:
@@ -495,15 +583,23 @@ def compile_stages(stages, *, options, report, arguments, archive=None, lower_st
                                  output_trees=output_trees, mapping=options.mapping)
                 lowered = jax.jit(mapped).lower(*values)
                 tree = output_trees[-1]
-            row = {"trace_and_lower_seconds": time.perf_counter() - start,
-                   "stablehlo_bytes": len(lowered.as_text().encode())}
+            row = {"trace_and_lower_seconds": time.perf_counter() - start}
+            stablehlo = lowered.as_text().encode()
+            row.update(stablehlo_bytes=len(stablehlo), stablehlo_sha256=hashlib.sha256(stablehlo).hexdigest())
+            del stablehlo
             report["stages"][name] = row
             clean_frontend()
             row["rss_before_compile_mib"] = current_rss_mib()
             _report(report, options.output, f"{name}_lowered")
+            if checkpoint:
+                checkpoint("stage_lower_end", stage=name)
+            events = getattr(options, "cache_events", None)
+            before = events.copy() if events is not None else None
             start = time.perf_counter()
             executable = lowered.compile()
             row["backend_compile_seconds"] = time.perf_counter() - start
+            if before is not None:
+                row["cache_events"] = dict(events - before)
             memory = executable.memory_analysis()
             if memory is not None:
                 row["memory_bytes"] = {
@@ -518,8 +614,14 @@ def compile_stages(stages, *, options, report, arguments, archive=None, lower_st
                     pickle.dump(serialize_executable.serialize(executable), file, protocol=5)
             if adapter:
                 executable = partial(adapter, executable)
+            if stage_pool is not None:
+                stage_pool.store(name, executable, tree)
             compiled.append((name, executable if archive is None else None))
             values = jax.block_until_ready(executable(*values))
+            if checkpoint:
+                checkpoint("stage_warmed", stage=name, compiler_bytes=row.get("memory_bytes"),
+                           output_leaves=[dict(shape=list(v.shape), dtype=str(v.dtype),
+                                               bytes=int(v.size * v.dtype.itemsize)) for v in values])
             if adapter and name == "setup_action":
                 # The scheduler consumes this scalar separately at replay time.
                 values = values[:-1]

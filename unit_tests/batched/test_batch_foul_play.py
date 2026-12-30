@@ -4,7 +4,7 @@ import jax.numpy as jnp
 
 from ninjax.calculations.stats import select_offensive_stats
 from ninjax.enums.moves import OffensiveStatOwner as Owner
-from unit_tests.test_battle import neutral_type
+from unit_tests.battle.test_battle import neutral_type
 
 
 def test_foul_play_selection_traces(neutral_type):

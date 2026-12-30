@@ -4,7 +4,7 @@ import jax.numpy as jnp
 
 from ninjax.battle.environment import Battle
 from ninjax.battle.types import ActionType, BattleAction, Transformation
-from unit_tests.test_battle import neutral_type
+from unit_tests.battle.test_battle import neutral_type
 
 
 def test_action_pytree_transforms():

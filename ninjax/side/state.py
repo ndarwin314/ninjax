@@ -419,7 +419,8 @@ class BattleState(struct.PyTreeNode):
     illusion_broken: Array = field(default_factory=partial(jnp.zeros, (2, 6), dtype=jnp.bool_))
     public_move_ids: Array = field(default_factory=partial(jnp.zeros, (2, 6, 4), dtype=jnp.int32))
     illusion_move_ids: Array = field(default_factory=partial(jnp.zeros, (2, 4), dtype=jnp.int32))
-    events: EventBuffer = field(default_factory=EventBuffer.empty)
+    # Core snapshots omit history. Live writers and public states carry events.
+    events: EventBuffer | None = field(default_factory=EventBuffer.empty)
     hit_results: HitResults = field(default_factory=HitResults.empty)
     damage_history: DamageHistory = field(default_factory=DamageHistory)
     # figure out how to represent no pokemon on field, maybe active_index=-1?
@@ -465,6 +466,14 @@ class BattleState(struct.PyTreeNode):
     wonder_room_duration: int = 0
     fairy_lock_turns: int = 0
     turn_type: TurnType = TurnType.STANDARD
+
+    def core(self):
+        """Return a history-free PyTree for snapshots and non-emitting queries.
+
+        Keep the attribution context, hit results and damage history. Only the
+        transition log is excluded. Restore a writer before emitting events.
+        """
+        return self if self.events is None else self.replace(events=None)
 
     def __post_init__(self):
         """Allocate shape-compatible backup banks for temporary moves."""

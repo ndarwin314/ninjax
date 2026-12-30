@@ -107,3 +107,51 @@ public_changes = events.hp_fraction_change[0]
 and evasion. `CRITICAL` records critical hits. Synthetic Struggle move events use
 move/detail ID -1. The internal `EventBuffer` packs integer columns to keep
 compiled append operations small; observers receive the unpacked named fields.
+
+### Internal event ownership
+
+Public episodes retain their complete transition log. `BattleState.core()`
+returns the same immutable record with `events=None`, so its PyTree contains
+no historical arrays. `EpisodeState.core()` also keeps the episode key.
+Attribution context, damage history, hit results and visibility knowledge
+are mechanic state and remain present. Pass a core only to code that
+neither emits nor reads events. Reattach the live writer before emission.
+Decision masks use the core. Observation projects each player's events from
+the committed log separately from building the current-state view.
+
+Queue preparation saves the post-transformation core and the scalar count
+before Dancer or action writes. Completion compares old and new core fields
+and checks new move announcements from that count in the live log, including
+when Leppa restores PP. Called-move slot and context restoration run on core
+state with the writer restored for the intervening Leppa check.
+
+The staged runner saves a core-only fallback when preparing an actor.
+Inactive lanes suppress Tera and Dancer writes during setup. Retirement
+reattaches their unchanged live history. The staged runner also omits
+history from attempt, use, dispatch, effects,
+accuracy and hit snapshots. A speculative writer carries the cumulative
+acceptance predicate for its current region. Rejected rows leave payload,
+count and overflow unchanged. Restore the selected key and core together,
+retaining the live history. Drop the predicate at public stage boundaries.
+The historical full-snapshot comparison remains available with
+`NINJAX_BENCH_CORE_ROLLBACK=0`. The Phase 6G plan pins its own controls.
+
+Cotton Down uses three pending rows by default. Contact reactions use one
+row for shield checks, two per install and eight per start hook. Both
+installs precede either start for Wandering Spirit. Pending blocks use
+the original storage layout with a local static capacity.
+A producer captures the apparent slot and event context at emission. Commit
+ordered prefixes before a reader, faint checkpoint or dependent phase. The
+pending commit API is for non-switch events and deliberately preserves the
+destination's apparent switch slots. Switch writers use the normal gated
+single-row API. Changes to an ability start or indirect HP callback must
+recheck the corresponding local row budget.
+
+Each residual HP holder now emits into eight local rows. Leech Seed can
+update both holders and each update can emit four rows including a berry
+and healing. Cure and Speed Boost branches use one row apiece. A successful
+post-hit Weakness Policy or Absorb Bulb activation uses up to three rows
+for consumption followed by stat changes. Each callback commits before the
+next one, preserving the outer gate and sticky overflow. For historical
+comparisons set `NINJAX_RESIDUAL_EVENT_DELTAS=0` or
+`NINJAX_ITEM_EVENT_DELTAS=0` before import.

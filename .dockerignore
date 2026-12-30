@@ -11,7 +11,8 @@
 !tools/
 !tools/**
 !docs/
-!docs/phase-six-a.md
+!docs/experiments/
+!docs/experiments/phase-six-a.md
 !docs/mechanics/
 !docs/mechanics/**
 **/__pycache__

@@ -52,7 +52,7 @@ belongs to a historical ruleset and requires a continuation that carries its tar
 | Alluring Voice, Burning Jealousy, Avalanche | Successful stage raises are tracked by party slot until the turn ends or the Pokémon leaves. Alluring Voice and Burning Jealousy use that record for their secondary effects. Avalanche doubles intrinsic power after the user's current opponent damaged it this turn. |
 | Heal Bell | Cures the user's eligible team members, including benched Soundproof and Good as Gold holders whose abilities are inactive. |
 
-Focused checks are in `unit_tests/test_partial_move_wiring.py`,
+Focused checks are in `unit_tests/data/test_partial_move_wiring.py`,
 `test_move_category.py`, `test_ability_bypassing_moves.py` and
 `test_freeze_confusion.py`. Effects attached to unavailable conditions or battle
 formats, including Minimize, Sky Drop and Dynamax, remain outside the reviewed
@@ -123,7 +123,7 @@ name or ID. Other condition strings remain descriptors without lifecycle support
 These **17 moves are now enabled** using existing singles state and shared
 mechanics. The table records the wiring for this batch. Primary confusion adds
 one boolean move-metadata leaf, not a new battle-state condition. Focused behavior
-checks are in `unit_tests/test_wired_moves.py`; support remains scoped to the
+checks are in `unit_tests/data/test_wired_moves.py`; support remains scoped to the
 represented singles effects and the existing interaction limitations.
 
 | Catalogue information | Enabled moves | Wiring and scope |
@@ -235,7 +235,7 @@ revision `23b41aa29e2ff5ff80e03f57b257b595a5852047`.
    Power and damage chains share fixed-point primitives in
    `calculations.modifiers`. Exceptions must retain their stage's rounding.
    Offline comparisons live in `test_damage_modifiers.py`, recorded by
-   `tools/record_damage_modifiers.cjs` against the pinned Showdown revision.
+   `tools/showdown/record_damage_modifiers.cjs` against the pinned Showdown revision.
 
 ### Implemented conditional-power batch
 

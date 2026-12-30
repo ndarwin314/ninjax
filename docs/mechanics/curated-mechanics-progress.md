@@ -26,7 +26,7 @@ primary status metadata, toxic/paralysis secondaries and self-effect chances.
 Examples include Shell Smash, Quiver Dance, Nuzzle, Wicked Blow, Leaf Storm,
 Drain Punch and Diamond Storm. No state fields or dependencies were added.
 
-`tools/record_random_battle_mechanics.cjs` records exact integer damage for all
+`tools/showdown/record_random_battle_mechanics.cjs` records exact integer damage for all
 16 random rolls on 109 new damaging moves, real Showdown outcomes for 12 setup
 moves, and forced secondary-effect outcomes. Tests compare engine hits at the
 corresponding random roll and compare setup/secondary stat stages and statuses.
@@ -47,9 +47,9 @@ Fixtures run offline; regeneration requires the local Showdown checkout:
 
 ```sh
 SHOWDOWN_REVISION=23b41aa29e2ff5ff80e03f57b257b595a5852047 \
-  node tools/record_random_battle_mechanics.cjs /home/mathy/pokemon-showdown
+  node tools/showdown/record_random_battle_mechanics.cjs /home/mathy/pokemon-showdown
 .venv/bin/python -m tools.audit_random_battle_mechanics
-.venv/bin/python -m pytest -q unit_tests/test_random_battle_mechanics.py
+.venv/bin/python -m pytest -q unit_tests/reference/test_random_battle_mechanics.py
 ```
 
 [The coverage report](gen9-random-coverage.json) lists missing moves and abilities
@@ -158,7 +158,7 @@ has no effect in singles, and its doubles behavior remains unvalidated.
 
 These are engine hooks, not a claim that every interaction is complete or that
 the curated sets can be enabled without omissions. Focused tests are in
-`unit_tests/test_held_effects.py`. Numeric modifiers now owned by `side.queries`
+`unit_tests/items/test_held_effects.py`. Numeric modifiers now owned by `side.queries`
 use the pinned Showdown source's 4096-based rounding convention; the older
 engine still has modifier-rounding work outside these new hooks.
 
@@ -193,7 +193,7 @@ New shared mechanics include:
 - Catalogue move flags for contact, sound, powder, pulses, bites, healing,
   projectiles and protection. Protect now checks the move's protection flag.
 
-Focused coverage is in `unit_tests/test_curated_moves.py`, including opt-in compiled
+Focused coverage is in `unit_tests/reference/test_curated_moves.py`, including opt-in compiled
 `jit`/`vmap`/`scan` checks for the shared callbacks. Existing engine limitations
 remain, including incomplete general ability interactions, modifier rounding,
 and damage-triggered effects. Doubles effects are not validated by this batch.
@@ -206,14 +206,14 @@ A follow-up batch enables Poltergeist (item requirement and public reveal),
 Pain Split (direct HP assignment before reactive berries), and Rest (sleep
 eligibility, status replacement, full healing, and its fixed sleep duration).
 These reuse existing state without adding fields. Focused checks are in
-`unit_tests/test_direct_status_moves.py`. Implementation choices for the other
+`unit_tests/moves/test_direct_status_moves.py`. Implementation choices for the other
 moves are listed in [remaining move design options](remaining-move-design.md).
 
 Disable, Encore and Taunt use switch-cleared `VolatileStatus` counters and
 move IDs. Their action masks, queued actions, Mental Herb interaction, and
 public observations are implemented for singles. Durations are based on the
 pinned Showdown residual timing; uncommon interactions still need parity audit.
-Focused tests are in `unit_tests/test_move_restrictions.py`.
+Focused tests are in `unit_tests/moves/test_move_restrictions.py`.
 
 Worry Seed now replaces eligible abilities with Insomnia, wakes sleeping targets,
 clears represented old-ability state and publicly reveals the changed ability.
@@ -273,7 +273,7 @@ Unseen Fist and Poison Touch. Prevented Rough Skin/Gooey reactions publicly
 reveal Pads and the defending ability. Absorb Bulb consumes on a surviving holder after a
 damaging Water hit reaches it and raises Special Attack once; Substitute and
 Water absorption prevent activation. Focused tests are in
-`unit_tests/test_remaining_items.py`. This enables every current curated item,
+`unit_tests/items/test_remaining_items.py`. This enables every current curated item,
 not every interaction with those items.
 
 Remaining integration and mechanics include:

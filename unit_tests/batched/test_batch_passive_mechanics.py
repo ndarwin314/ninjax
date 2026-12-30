@@ -20,8 +20,8 @@ from ninjax.records.events import EventKind
 from ninjax.side.item_effects import update_items
 from ninjax.side.stat_effects import stat_changes
 from ninjax.teams.construction import make_move
-from unit_tests.test_battle import neutral_type
-from unit_tests.test_passive_mechanics import configure
+from unit_tests.battle.test_battle import neutral_type
+from unit_tests.reference.test_passive_mechanics import configure
 
 
 @pytest.mark.jit

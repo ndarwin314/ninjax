@@ -4,8 +4,8 @@ import jax.numpy as jnp
 
 from ninjax.enums.items import ItemEnum as I
 from ninjax.side.item_effects import swap_items
-from unit_tests.test_battle import neutral_type
-from unit_tests.test_item_mutation import items
+from unit_tests.battle.test_battle import neutral_type
+from unit_tests.items.test_item_mutation import items
 
 
 def test_item_mutation_traces_under_jax(neutral_type):

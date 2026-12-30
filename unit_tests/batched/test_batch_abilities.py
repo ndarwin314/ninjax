@@ -5,8 +5,8 @@ import pytest
 
 from ninjax.ability_effects import frisk
 from ninjax.enums.items import ItemEnum as I
-from unit_tests.test_abilities import frisk_state
-from unit_tests.test_battle import neutral_type
+from unit_tests.abilities.test_abilities import frisk_state
+from unit_tests.battle.test_battle import neutral_type
 
 
 @pytest.mark.jit

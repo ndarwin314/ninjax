@@ -7,7 +7,7 @@ from ninjax.enums.pokemon import Status
 from ninjax.records.events import Cause
 from ninjax.side.status_effects import set_status
 from ninjax.tree import stack
-from unit_tests.test_battle import neutral_type
+from unit_tests.battle.test_battle import neutral_type
 
 
 def _sleep_after_switch(carry, slot):

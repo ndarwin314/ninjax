@@ -2,6 +2,7 @@
 from enum import IntEnum
 from functools import partial
 from itertools import accumulate
+import os
 from typing import Tuple
 
 import chex
@@ -15,7 +16,8 @@ from ninjax.enums.field import TerrainEnum, WeatherEnum
 from ninjax.enums.items import ItemEnum as I
 from ninjax.enums.moves import SemiInvulnerability
 from ninjax.enums.pokemon import StatEnum, Status, Type
-from ninjax.records.events import Cause, EventKind, emit
+from ninjax.records.events import Cause, EventKind, RECORD_EVENTS, emit
+from ninjax.records.pending import commit_pending, empty_pending
 from ninjax.restrictions import tick
 from ninjax.side.faint_effects import resolve_faints
 from ninjax.side.hp_effects import take_damage_percent, take_damage_value
@@ -74,6 +76,8 @@ _HP_PHASE_GROUPS = (
 )
 _SCHEDULED_HP_PHASES = tuple(phase for group in _HP_PHASE_GROUPS for phase in group)
 _HP_GROUP_BOUNDS = tuple(accumulate(map(len, _HP_PHASE_GROUPS), initial=0))
+_PENDING_FINISH = RECORD_EVENTS and os.environ.get('NINJAX_BENCH_PENDING_FINISH') == '1'
+RESIDUAL_EVENT_DELTAS = RECORD_EVENTS and os.environ.get('NINJAX_RESIDUAL_EVENT_DELTAS', '1') == '1'
 
 
 def residual_speed_order(state):
@@ -178,13 +182,23 @@ def _skip_residual_hp(state, player, fraction, phase):
 
 
 def _apply_hp_phase_to_player(index, state, *, phase, order):
-    """Run the current phase for one holder in the Speed order."""
+    """Run one holder with its ordered HP events isolated from prior history.
+
+    Each HP update contributes at most four rows. Leech Seed can update
+    both holders, so eight rows cover the full callback before faint resolution.
+    """
     grouped = phase == ResidualHPPhase.BINDING_AND_SALT
     player = order[jnp.where(grouped, index // 2, index)]
     phase = jnp.where(grouped, jnp.where(index % 2 == 0, ResidualHPPhase.BINDING, ResidualHPPhase.SALT_CURE), phase)
     fraction = _residual_fraction(state, player, phase)
-    return jax.lax.cond((state.winner < 0) & (fraction != 0),
-                        _apply_residual_hp, _skip_residual_hp, state, player, fraction, phase)
+    if RESIDUAL_EVENT_DELTAS:
+        history = state.events
+        state = state.replace(events=empty_pending(8))
+    state = jax.lax.cond((state.winner < 0) & (fraction != 0),
+                         _apply_residual_hp, _skip_residual_hp, state, player, fraction, phase)
+    if RESIDUAL_EVENT_DELTAS:
+        state = state.replace(events=commit_pending(history, state.events))
+    return state
 
 
 def _run_two_holder_hp_phase(state, phase, order):
@@ -198,13 +212,38 @@ def _run_binding_and_salt_hp_phase(state, phase, order):
     return jax.lax.fori_loop(0, 4, partial(_apply_hp_phase_to_player, phase=phase, order=order), state)
 
 
+def _run_pending_hp_phase(state, phase, order, *, grouped=None):
+    """Apply a phase with a bounded queue and commit before the faint checkpoint.
+
+    One indirect HP update emits at most four rows: HP, a Sitrus item and
+    two healing rows. A faint emits at most two and precludes berry healing.
+    Leech Seed can perform two HP updates for each of two holders. The grouped
+    binding and salt phase performs four single-HP updates. Thus each phase
+    needs at most 16 ordered rows, with no switch-destination writes.
+    """
+    history = state.events
+    state = state.replace(events=empty_pending(16))
+    if grouped is None:
+        state = jax.lax.cond(phase == ResidualHPPhase.BINDING_AND_SALT,
+                             _run_binding_and_salt_hp_phase, _run_two_holder_hp_phase,
+                             state, phase, order)
+    elif grouped:
+        state = _run_binding_and_salt_hp_phase(state, phase, order)
+    else:
+        state = _run_two_holder_hp_phase(state, phase, order)
+    return state.replace(events=commit_pending(history, state.events))
+
+
 def _run_hp_phase(state, phase, *, order):
     """Apply a phase and resolve its faints before the next phase."""
     # Ordinary phases have exactly two holders. The grouped phase applies two
     # effects to each holder before the next holder takes either effect.
-    state = jax.lax.cond(phase == ResidualHPPhase.BINDING_AND_SALT,
-                         _run_binding_and_salt_hp_phase, _run_two_holder_hp_phase,
-                         state, phase, order)
+    if _PENDING_FINISH:
+        state = _run_pending_hp_phase(state, phase, order)
+    else:
+        state = jax.lax.cond(phase == ResidualHPPhase.BINDING_AND_SALT,
+                             _run_binding_and_salt_hp_phase, _run_two_holder_hp_phase,
+                             state, phase, order)
     return resolve_faints(state), None
 
 
@@ -225,7 +264,10 @@ def _run_scheduled_hp_phase(index, state, *, order):
 def _run_scheduled_ordinary_hp_phase(index, state, *, order):
     """Apply an ordinary scheduled phase and resolve its faint checkpoint."""
     phase = jnp.asarray(_SCHEDULED_HP_PHASES, jnp.int32)[index]
-    state = _run_two_holder_hp_phase(state, phase, order)
+    if _PENDING_FINISH:
+        state = _run_pending_hp_phase(state, phase, order, grouped=False)
+    else:
+        state = _run_two_holder_hp_phase(state, phase, order)
     return resolve_faints(state)
 
 
@@ -234,7 +276,10 @@ def _run_static_hp_residual_group(state, order, group):
     """Run a scheduler group whose phases are known before JAX tracing."""
     if group == ResidualHPGroup.AFTER_BINDING_TICK:
         phase = ResidualHPPhase.BINDING_AND_SALT
-        state = _run_binding_and_salt_hp_phase(state, phase, order)
+        if _PENDING_FINISH:
+            state = _run_pending_hp_phase(state, phase, order, grouped=True)
+        else:
+            state = _run_binding_and_salt_hp_phase(state, phase, order)
         return resolve_faints(state)
     return jax.lax.fori_loop(_HP_GROUP_BOUNDS[group], _HP_GROUP_BOUNDS[group + 1],
                              partial(_run_scheduled_ordinary_hp_phase, order=order), state)
@@ -394,7 +439,12 @@ def _residual_abilities_apply(index, carry, *, status_cures, weather, speed_boos
     key, shed = jax.lax.cond(jnp.asarray(status_cures) & living & (mon.status[0] != Status.NONE) & (ability == AbilityEnum.SHED_SKIN),
         roll, _skip_status_cure_roll, key)
     cure = jnp.asarray(status_cures) & living & (mon.status[0] != Status.NONE) & (shed | ((ability == AbilityEnum.HYDRATION) & (weather == WeatherEnum.RAIN)))
+    if RESIDUAL_EVENT_DELTAS:
+        history = s.events
+        s = s.replace(events=empty_pending(1))
     s = jax.lax.cond(cure, partial(_cure_residual_status, player=player), _identity, s)
+    if RESIDUAL_EVENT_DELTAS:
+        s = s.replace(events=commit_pending(history, s.events))
     ability_state = s.volatile_status.ability_state
     turns = ability_state.slow_start_turns[player, 0]
     tick_slow = (jnp.asarray(speed_boost) & living & (ability == AbilityEnum.SLOW_START) & (turns > 0) &
@@ -405,7 +455,13 @@ def _residual_abilities_apply(index, carry, *, status_cures, weather, speed_boos
     s = emit(s, EventKind.ABILITY, player, detail=AbilityEnum.SLOW_START, before=1, after=0,
              enabled=tick_slow & (remaining == 0))
     speed = jnp.asarray(speed_boost) & living & (ability == AbilityEnum.SPEED_BOOST) & (s.volatile_status.entry_turn[player, 0] < s.turn_number)
-    return key, jax.lax.cond(speed, partial(_raise_residual_speed, player=player), _identity, s)
+    if RESIDUAL_EVENT_DELTAS:
+        history = s.events
+        s = s.replace(events=empty_pending(1))
+    s = jax.lax.cond(speed, partial(_raise_residual_speed, player=player), _identity, s)
+    if RESIDUAL_EVENT_DELTAS:
+        s = s.replace(events=commit_pending(history, s.events))
+    return key, s
 
 
 def bad_dreams(state):

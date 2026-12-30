@@ -6,8 +6,8 @@ from ninjax.enums.abilities import AbilityEnum as A
 from ninjax.enums.items import ItemEnum as I
 from ninjax.side.item_effects import kings_rock_flinch
 from ninjax.teams.construction import make_move
-from unit_tests.test_battle import neutral_type
-from unit_tests.test_remaining_items import held
+from unit_tests.battle.test_battle import neutral_type
+from unit_tests.items.test_remaining_items import held
 
 
 def test_kings_rock_probability_and_nonstacking(neutral_type):

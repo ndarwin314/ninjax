@@ -7,7 +7,8 @@ policy selection, replacement, overflow recovery, transfers and synchronization.
 
 ## Current priorities after the catalogue run
 
-Start with the [results and handoff](gpu-handoff.md). Compact routing with
+Start with the [results and handoff](gpu-handoff.md) and the
+[prepared Phase 6D batch](experiments/phase-six-d.md). Compact routing with
 the shared catalogue is the experimental baseline. At 16,384 lanes it
 improved complete A7 throughput from 11,504 to 16,001 decisions/s on one
 pod and reduced sampled GPU memory from 17.05 to 2.87 GiB. The earlier
@@ -16,7 +17,11 @@ routing run reached 19,370 on another host.
 1. **6D.1** compares historical routing, current routing and catalogue on
    one host to isolate the slowdown.
 2. **6D.2** measures catalogue scaling through 65,536 lanes if memory permits.
-3. Use traces to prioritize dispatch, catalogue lookups and A7 capacity.
+3. **6D.3** extends [compact routing](experiments/phase-six-c.md#remaining-routing-work)
+   to setup and finalization. The first two adapters are ready for GPU parity
+   and performance checks. The narrower rollback snapshots remain follow-up
+   work.
+4. Use traces to prioritize dispatch, catalogue lookups and A7 capacity.
    Defer sparse queues and refill changes until measured costs justify them.
 
 The sections below preserve the original Phase 5 evidence and experiment
@@ -40,7 +45,7 @@ Its process took 1,174 seconds overall, including 641 seconds of stage tracing,
 lowering and compilation. The eight cases consumed about three hours of
 aggregate process time. Reusing compiled stages should shorten future sweeps.
 
-Two [Phase 5 captures](phase-five.md) guide the order of investigation.
+Two [Phase 5 captures](experiments/phase-five.md) guide the order of investigation.
 
 | Metric | Full batch 80 | Draining batch 250 |
 | --- | ---: | ---: |
@@ -182,7 +187,7 @@ or materially reduce the memory required for a target rate.
 
 Begin the historical review alongside 6A. Start with commit `57a9104`,
 the [compilation studies](compilation/README.md) and the
-[optimization review](codebase-optimization-review.md). For each change,
+[optimization review](experiments/codebase-optimization-review.md). For each change,
 record the original constraint, affected code, current activation frequency,
 existing measurements and a recommendation to retain, reevaluate or specialize.
 
@@ -207,11 +212,10 @@ The preinitialized pool cut replacement time from 57.2 to 16.0 seconds,
 but building it cost 83.1 seconds. Measure whether a bounded producer can
 keep up while simulation runs.
 
-- **E1–E2** test chunks of 512, 1,024 and 2,048 and deferred replacement
-  at measured vacancy thresholds.
-- **E3–E4** compare rolling CPU and GPU initialization pools.
-- **E5–E7** test double buffering, asynchronous transfers and multiple
-  batches in flight.
+The [prepared 6E matrix](experiments/phase-six-e.md) uses E0/F0 as a shared baseline,
+E1–E3 for synchronous chunk sizes, E4 for the bounded replacement queue
+and F1–F5 for concurrency and width. Deferred refill thresholds and a
+device-resident pool remain possible follow-ups.
 
 Track queue depth, starvation, idle lanes, transfer overlap, contention and
 host memory. Include all production work in sustained throughput. Report

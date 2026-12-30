@@ -8,7 +8,7 @@ from ninjax.enums.pokemon import Status
 from ninjax.records.events import Cause, EventKind
 from ninjax.side.status_effects import set_status
 from ninjax.side.updates import update_active_fields
-from unit_tests.test_battle import neutral_type
+from unit_tests.battle.test_battle import neutral_type
 
 
 def inflict_toxic(key, state):

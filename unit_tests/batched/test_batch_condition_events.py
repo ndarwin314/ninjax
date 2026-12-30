@@ -5,8 +5,8 @@ import numpy as np
 import pytest
 
 from ninjax.records.events import CAPACITY, capture_conditions_from_values, condition_values
-from unit_tests.test_battle import neutral_type
-from unit_tests.test_condition_events import _sequential_events
+from unit_tests.battle.test_battle import neutral_type
+from unit_tests.battle.test_condition_events import _sequential_events
 
 
 @pytest.mark.jit

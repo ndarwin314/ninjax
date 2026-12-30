@@ -16,7 +16,7 @@ from ninjax.side.queries import stat_modifier
 from ninjax.side.updates import update_active_fields
 from ninjax.teams.construction import make_move
 from ninjax.tree import stack
-from unit_tests.test_battle import neutral_type
+from unit_tests.battle.test_battle import neutral_type
 
 
 def scan_damage(carry, damage, *, attacker, defender, move):

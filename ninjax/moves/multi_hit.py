@@ -1,5 +1,6 @@
 """Multi hit helpers for immutable JAX battle state."""
 from functools import partial
+import os
 from typing import Tuple
 
 import chex
@@ -15,11 +16,17 @@ from ninjax.moves.finalization import finish_damaging_move
 from ninjax.moves.hit_resolution import resolve_damaging_hit
 from ninjax.moves.model import Move
 from ninjax.moves.properties import accuracy_fields, move_accuracy_from_fields
-from ninjax.records.events import EventKind, emit
+from ninjax.records.events import EventKind, RECORD_EVENTS, emit
+from ninjax.records.pending import commit_pending, empty_pending
 from ninjax.records.hits import HitOutcome, record_hit
 from ninjax.side.stat_effects import conditional_reduce_boosts
 from ninjax.side.state import BattleState
 from ninjax.side.updates import conditional_add_boosts
+
+
+# Diagnostic variant, selected before JAX traces the battle engine.
+_PENDING_HITS = RECORD_EVENTS and os.environ.get('NINJAX_BENCH_PENDING_HITS') == '1'
+_PENDING_HIT_CAPACITY = 16
 
 
 # These fields belong to action selection, switching, or turn progression.
@@ -171,6 +178,38 @@ def _can_continue_hit_loop(loop, *, attacker_idx, target_hits, single, hit_loop_
     return hit_loop_eligible & (index < 10) & (index == hits) & (index < target_hits) & (single | can_hit)
 
 
+def _run_hit_loop(key, state, *, attacker_idx, target_hits, single, hit_loop_eligible,
+                  move, beat_up, per_hit, contributors, scalar_stats):
+    """Run the hit loop and return the advanced key, restored state and hit count."""
+    invariants = (state.team.moves, {name: getattr(state, name) for name in _HIT_LOOP_INVARIANT_FIELDS})
+    _, (key, state, hits) = jax.lax.while_loop(
+        partial(_can_continue_hit_loop, attacker_idx=attacker_idx, target_hits=target_hits, single=single,
+                hit_loop_eligible=hit_loop_eligible),
+        partial(_attempt_loop_hit, invariants=invariants, attacker_idx=attacker_idx, move=move,
+                beat_up=beat_up, per_hit=per_hit, contributors=contributors, scalar_stats=scalar_stats),
+        (jnp.int32(0), (key, _hit_loop_state(state), jnp.int32(0))),
+    )
+    return key, _restore_hit_loop_state(state, invariants), hits
+
+
+def _commit_hit_loop(operand):
+    """Append the small loop history to its previously committed prefix."""
+    _, initial_state, key, state, hits = operand
+    return key, state.replace(events=commit_pending(initial_state.events, state.events)), hits
+
+
+def _replay_hit_loop(operand, *, attacker_idx, target_hits, single, hit_loop_eligible,
+                     move, beat_up, per_hit, contributors, scalar_stats):
+    """Replay from the original key and history when pending rows do not fit."""
+    initial_key, initial_state, _, candidate, _ = operand
+    # Under vmap both cond branches are traced and may execute. Gate the
+    # replay loop itself so a batch with no overflow executes zero retries.
+    hit_loop_eligible = hit_loop_eligible & candidate.events.overflow
+    return _run_hit_loop(initial_key, initial_state, attacker_idx=attacker_idx, target_hits=target_hits,
+                         single=single, hit_loop_eligible=hit_loop_eligible, move=move, beat_up=beat_up,
+                         per_hit=per_hit, contributors=contributors, scalar_stats=scalar_stats)
+
+
 def _scale_shot_boosts(s, *, attacker_idx):
     """Lower Defense and raise Speed once after a successful Scale Shot."""
     return conditional_add_boosts(conditional_reduce_boosts(s, attacker_idx, True, StatEnum.DEFENSE, 1, False),
@@ -209,27 +248,23 @@ def resolve_multi_hit(key, state: BattleState, attacker_idx, move: Move, *, hit_
     target_hits = jnp.where(beat_up, jnp.sum(eligible), target_hits)
     # Loaded Dice and Skill Link remove multiaccuracy in the pinned generation.
     per_hit = move.per_hit_accuracy[0] & (ability != AbilityEnum.SKILL_LINK) & (item != ItemEnum.LOADED_DICE)
-    # Move-bank updates run outside this loop, including PP payment and switches.
-    invariants = (state.team.moves, {name: getattr(state, name) for name in _HIT_LOOP_INVARIANT_FIELDS})
-    # Under vmap the loop runs until the last live lane is done. Completed
-    # lanes retain their final carry, including the key and recorded events.
+    # History consumers run outside the hit loop. Capture events separately,
+    # then replay the whole loop from its original key if the small block fills.
+    # This preserves overflow and arbitrary event counts without truncation.
     single = (hit_rule == HitRule.SINGLE) & ~beat_up
-    _, (key, state, hits) = jax.lax.while_loop(
-        partial(_can_continue_hit_loop, attacker_idx=attacker_idx, target_hits=target_hits, single=single,
-                hit_loop_eligible=hit_loop_eligible),
-        partial(
-            _attempt_loop_hit,
-            invariants=invariants,
-            attacker_idx=attacker_idx,
-            move=move,
-            beat_up=beat_up,
-            per_hit=per_hit,
-            contributors=contributors,
-            scalar_stats=scalar_stats,
-        ),
-        (jnp.int32(0), (key, _hit_loop_state(state), jnp.int32(0))),
-    )
-    state = _restore_hit_loop_state(state, invariants)
+    loop_options = dict(attacker_idx=attacker_idx, target_hits=target_hits, single=single,
+                        hit_loop_eligible=hit_loop_eligible, move=move, beat_up=beat_up,
+                        per_hit=per_hit, contributors=contributors, scalar_stats=scalar_stats)
+    if _PENDING_HITS:
+        initial_key, initial_state = key, state
+        local_size = min(_PENDING_HIT_CAPACITY, state.events.data.shape[0])
+        state = state.replace(events=empty_pending(local_size))
+        key, state, hits = _run_hit_loop(key, state, **loop_options)
+        operand = (initial_key, initial_state, key, state, hits)
+        key, state, hits = jax.lax.cond(state.events.overflow,
+                                        partial(_replay_hit_loop, **loop_options), _commit_hit_loop, operand)
+    else:
+        key, state, hits = _run_hit_loop(key, state, **loop_options)
     # Only this move's contiguous successful prefix counts toward recoil.
     damage = state.hit_results[:].damage
     hp_lost = jnp.sum(jnp.where(jnp.arange(damage.size) < hits, damage, 0), dtype=jnp.int32)

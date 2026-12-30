@@ -15,8 +15,8 @@ from tools import benchmark_merged_routing as merge
 from tools import benchmark_staged_candidates as saved
 from tools import benchmark_staged_optimizations as optim
 from tools import benchmark_staged_step as bench
-from tools import staged_move_gate as move_gate
-from tools import staged_move_matrix as matrix
+from tools.staged import staged_move_gate as move_gate
+from tools.staged import staged_move_matrix as matrix
 
 jax = bench.jax
 jnp = bench.jnp

@@ -26,8 +26,8 @@ expectations; this is not full battle replay or exhaustive interaction parity.
 | Friend Guard | Supported in singles | No effect without another active ally. Doubles reduction remains unvalidated because doubles is not implemented |
 | Unseen Fist | Supported for represented protection | Contact bypass of Protect and Spiky Shield; other protection variants remain outside coverage |
 
-`unit_tests/test_remaining_abilities.py` tracks the earlier ability audit;
-`unit_tests/test_protect.py` and `unit_tests/test_spiky_shield.py` cover the
+`unit_tests/abilities/test_remaining_abilities.py` tracks the earlier ability audit;
+`unit_tests/moves/test_protect.py` and `unit_tests/moves/test_spiky_shield.py` cover the
 subsequent protection work. Separately marked compiled checks exercise dynamic
 ability hooks under jit/vmap/scan and the curated ability pool through reset/step.
 Their existence does not establish a completed compiled acceptance run for the

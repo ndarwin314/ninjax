@@ -12,7 +12,7 @@ RUN python -m pip install --no-cache-dir --no-compile -r requirements-cuda.txt
 COPY ninjax/ ninjax/
 COPY unit_tests/ unit_tests/
 COPY tools/ tools/
-COPY docs/phase-six-a.md docs/
+COPY docs/experiments/phase-six-a.md docs/experiments/
 COPY docs/mechanics/ docs/mechanics/
 COPY main.py pytest.ini ./
 

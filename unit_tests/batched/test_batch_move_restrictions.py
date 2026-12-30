@@ -7,7 +7,7 @@ from ninjax.battle.residuals import step_side_conditions
 from ninjax.enums.moves import MoveType
 from ninjax.restrictions import apply_restriction, resolve_move
 from ninjax.teams.construction import make_move
-from unit_tests.test_battle import neutral_type
+from unit_tests.battle.test_battle import neutral_type
 
 
 @pytest.mark.jit

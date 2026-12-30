@@ -127,6 +127,7 @@ class Battle(Environment):
 
     def _decision_masks(self, state):
         """Share restrictions and action masks for one decision."""
+        state = state.core()
         restrictions = active_restriction_mask(state.battle)
         legal = self._legal_action_mask(state, restrictions)
         return legal, self._tera_action_mask(state, legal), restrictions
@@ -152,6 +153,7 @@ class Battle(Environment):
 
     def legal_action_mask(self, state):
         """Mask moves and switches for the phase, including represented trapping."""
+        state = state.core()
         return self._legal_action_mask(state, active_restriction_mask(state.battle))
 
     @staticmethod

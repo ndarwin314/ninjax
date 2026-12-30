@@ -145,8 +145,13 @@ def _resolve_teras(current, *, declarations):
     return current.replace(key=key, battle=battle)
 
 
-def _execute_queued_action(current):
-    """Execute one actor, reveal spent/called moves and record any pivot request."""
+def _action_snapshot(current):
+    """Retain the pre-action core and scalar event cursor for move revelation."""
+    return current.core(), current.battle.events.count
+
+
+def _prepare_queued_action(current, *, enabled=True):
+    """Prepare the actor, suppressing speculative event writes in inactive lanes."""
     request = current.battle.instruct_request
     instructed = request.player >= 0
     dancing = instructed & request.dancer
@@ -160,7 +165,7 @@ def _execute_queued_action(current):
     declarations = ((current.pending_actions.transformation == Transformation.TERA) &
                     tera_eligible(current.battle) &
                     (current.queued_actor_slot == current.battle.active_index[:, 0]))
-    current = lax.cond((chosen.move_type != ActionType.SWITCH) & jnp.any(declarations),
+    current = lax.cond(enabled & (chosen.move_type != ActionType.SWITCH) & jnp.any(declarations),
         partial(_resolve_teras, declarations=declarations), _keep_episode, current)
     other = 1-player
     other_action = current.pending_actions.move_type[other]
@@ -224,10 +229,24 @@ def _execute_queued_action(current):
                                                        volatile_status=v.replace(called_move=called))
     battle_with_context = remember_ability(battle_with_context, player, AbilityEnum.DANCER, dancing & can_act)
     battle_with_context = emit(battle_with_context, EventKind.ABILITY, player,
-                               detail=AbilityEnum.DANCER, enabled=dancing & can_act)
+                               detail=AbilityEnum.DANCER, enabled=enabled & dancing & can_act)
+    return (_action_snapshot(current), battle_with_context, chosen, player, can_act,
+            original, dancing, bound_slot, continuation_id, instructed)
+
+
+def _execute_queued_action(current):
+    """Dispatch the prepared actor and commit its aftermath with a single history."""
+    before, battle_with_context, chosen, player, can_act, *tail = _prepare_queued_action(current)
     key, battle = lax.cond(can_act,
         partial(_dispatch_queued_action, chosen=chosen, player=player),
-        _keep_key_state, current.key, battle_with_context)
+        _keep_key_state, before[0].key, battle_with_context)
+    return _complete_queued_action(before, key, battle, chosen, player, can_act, *tail)
+
+
+def _complete_queued_action(before, key, battle, chosen, player, can_act, original,
+                            dancing, bound_slot, continuation_id, instructed):
+    """Compare core states and reveal only moves announced after the saved cursor."""
+    current, event_start = before
     called = battle.volatile_status.called_move
     original = original.replace(current_pp=jnp.where(
         dancing, called.caller_pp[player, 0], original.current_pp))
@@ -279,7 +298,7 @@ def _execute_queued_action(current):
     called = (called_id != 0) & (ids == called_id)
     # An announced move stays public even when Leppa immediately restores its PP.
     events = battle.events
-    new_move = (events.valid & (jnp.arange(events.valid.size) >= current.battle.events.count) &
+    new_move = (events.valid & (jnp.arange(events.valid.size) >= event_start) &
                 (events.kind == EventKind.MOVE) & (events.source == player) & (events.slot == slot))
     announced = (~dancing & (ids > 0) & (battle.used_move_ids[player, slot] == ids) &
                  jnp.any(new_move[:, None] & (events.detail[:, None] == ids), axis=0))

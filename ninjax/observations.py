@@ -126,8 +126,28 @@ class Observation:
     transitions: TransitionEvents
 
 
+def _event_view(events, player):
+    """Project a transition log using only its recorded identities and payload."""
+    e = events.unpack()
+    target_own = e.target == player
+    hp_event = e.kind == EventKind.HP
+    opponent_switch = (e.kind == EventKind.SWITCH) & ~target_own
+    return e.replace(source=jnp.where(e.source < 0, -1, (e.source != player).astype(jnp.int32)),
+        target=jnp.where(e.target < 0, -1, (e.target != player).astype(jnp.int32)),
+        slot=jnp.where(target_own, e.slot, events.apparent_slot),
+        before=jnp.where(hp_event & ~target_own, 0, jnp.where(opponent_switch, events.apparent_slot, e.before)),
+        after=jnp.where(hp_event & ~target_own, 0, jnp.where(opponent_switch, events.apparent_switch_to, e.after)),
+        hp_change=jnp.where(target_own, e.hp_change, 0))
+
+
 def observe(env, state):
-    """Build player-relative observations with public active restrictions."""
+    """Project transition rows separately from the history-free decision state."""
+    transitions = jax.vmap(_event_view, in_axes=(None, 0))(state.battle.events, jnp.arange(2))
+    return Observation(*_observe_core(env, state.core()), transitions)
+
+
+def _observe_core(env, state):
+    """Build both players' non-event views from the decision core."""
     b, t = state.battle, state.battle.team
     legal_actions, tera_actions, restrictions = env._decision_masks(state)
     # Each observer sees self first. Keep private engine state out of this tree.
@@ -283,20 +303,8 @@ def observe(env, state):
                     legal_actions=legal_actions,
                     legal_selection=jnp.full((2, 6), state.phase == 3),
                     tera_actions=tera_actions)
-    def event_view(player):
-        e = b.events.unpack()
-        target_own = e.target == player
-        hp_event = e.kind == EventKind.HP
-        opponent_switch = (e.kind == EventKind.SWITCH) & ~target_own
-        return e.replace(source=jnp.where(e.source < 0, -1, (e.source != player).astype(jnp.int32)),
-            target=jnp.where(e.target < 0, -1, (e.target != player).astype(jnp.int32)),
-            slot=jnp.where(target_own, e.slot, b.events.apparent_slot),
-            before=jnp.where(hp_event & ~target_own, 0, jnp.where(opponent_switch, b.events.apparent_slot, e.before)),
-            after=jnp.where(hp_event & ~target_own, 0, jnp.where(opponent_switch, b.events.apparent_switch_to, e.after)),
-            hp_change=jnp.where(target_own, e.hp_change, 0))
-    transitions = jax.vmap(event_view)(jnp.arange(2))
-    return Observation(TeamObservation(**team), ActiveObservation(**active), SideObservation(**sides),
-                       FieldObservation(**field), DecisionObservation(**decision), transitions)
+    return (TeamObservation(**team), ActiveObservation(**active), SideObservation(**sides),
+            FieldObservation(**field), DecisionObservation(**decision))
 
 
 def observation_spec():

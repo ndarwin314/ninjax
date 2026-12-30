@@ -7,7 +7,7 @@ result. This corpus uses Showdown's rules, not Ninjax's 100-turn cutoff.
 
 ## Capture and policy
 
-`tools/record_showdown.cjs` uses the same local simulator engine behind
+`tools/showdown/record_showdown.cjs` uses the same local simulator engine behind
 `simulate-battle`; it does not connect to a public server or change the checkout.
 It generates two random teams per game and controls both sides. Team, battle,
 and policy RNG seeds are recorded separately. When both action classes are legal,
@@ -30,7 +30,7 @@ Regenerate from the project root, with an already-built matching checkout:
 
 ```bash
 SHOWDOWN_REVISION=$(git -C /home/mathy/pokemon-showdown rev-parse HEAD) \
-  node tools/record_showdown.cjs /home/mathy/pokemon-showdown
+  node tools/showdown/record_showdown.cjs /home/mathy/pokemon-showdown
 ```
 
 The run fails on rejected choices or if a game exceeds 5,000 decision points.
@@ -39,7 +39,7 @@ Showdown yourself when changing revisions so its compiled artifacts match.
 
 ## Starting mechanics suite
 
-`unit_tests/test_showdown_reference.py` runs offline without Node or Showdown:
+`unit_tests/reference/test_showdown_reference.py` runs offline without Node or Showdown:
 
 - Checks corpus completion and the recorded action-class policy.
 - Compares Ninjax's computed stats with all 120 generated Pokémon.

@@ -1,5 +1,6 @@
 """Ability transitions using explicit lower-level state operations."""
 from functools import partial
+import os
 
 import jax
 import jax.numpy as jnp
@@ -13,13 +14,21 @@ from ninjax.enums.items import ItemEnum
 from ninjax.enums.pokemon import StatEnum, Status, Type
 from ninjax.item_rules import ability_shield_active
 from ninjax.knowledge import remember_item
-from ninjax.records.events import Cause, EventKind, emit
+from ninjax.records import pending
+from ninjax.records.events import Cause, EventKind, RECORD_EVENTS, emit
 from ninjax.side.field_conditions import set_terrain, set_weather
 from ninjax.side.illusion import break_illusion
 from ninjax.side.item_effects import cure_status, held_item_active, refresh_paradox
 from ninjax.side.queries import contact_reactions_allowed
 from ninjax.side.stat_effects import conditional_reduce_boosts
 from ninjax.side.updates import conditional_add_boosts, update_active_fields
+
+
+_CONTACT_GROUPED = os.environ.get("NINJAX_BENCH_PENDING_CONTACT_GROUPED") == "1"
+_CONTACT_COMPACT = RECORD_EVENTS and os.environ.get(
+    "NINJAX_BENCH_PENDING_CONTACT_COMPACT",
+    "0" if "NINJAX_BENCH_PENDING_CONTACT" in os.environ else "1",
+) == "1"
 
 
 def _identity(s):
@@ -390,14 +399,88 @@ def resume_ability(state, player, original, gas_ended=False):
 @jax.jit
 def ability_contact_reaction(state, attacker, defender_ability, contact):
     """Apply ability-changing contact reactions on a direct damaging hit."""
+    if _CONTACT_COMPACT or _CONTACT_GROUPED:
+        return contact_events_compact(state, attacker, defender_ability, contact, grouped=_CONTACT_GROUPED)
+    return contact_events(state, attacker, defender_ability, contact, buffered=pending.CONTACT)
+
+
+def contact_events(state, attacker, defender_ability, contact, *, buffered):
+    """Run the historical contact path or its 16-row benchmark variant."""
+    history = state.events
+    if buffered:
+        # Wandering Spirit installs both identities before running either start hook.
+        state = state.replace(events=pending.empty_pending(16))
     item = jnp.where(held_item_active(state, attacker), state.active_field('item', attacker)[0], ItemEnum.NONE)
     allowed = contact & contact_reactions_allowed(state.ability[attacker, 0], item)
     aroma = (defender_ability == AbilityEnum.LINGERING_AROMA) | (defender_ability == AbilityEnum.MUMMY)
     branch = jnp.select((allowed & aroma, allowed & (defender_ability == AbilityEnum.WANDERING_SPIRIT)),
                         (1, 2), default=0)
-    return jax.lax.switch(branch, (_identity,
+    state = jax.lax.switch(branch, (_identity,
         partial(_contact_override, player=attacker, identity=defender_ability),
         partial(_contact_swap, player=attacker)), state)
+    if buffered:
+        state = state.replace(events=pending.commit_pending(history, state.events))
+    return state
+
+
+def _contact_install(state, *, player, identity):
+    """Install an identity for an enabled contact reaction."""
+    return install_ability(state, player, identity)
+
+
+def _contact_start(state, *, player):
+    """Run the acquired ability's start hooks."""
+    return _start_new_ability(state, player)
+
+
+def contact_events_compact(state, attacker, defender_ability, contact, *, grouped=False):
+    """Resolve contact reactions using separate bounded lifecycle operations.
+
+    The shield checks emit at most one row. Each install emits at most two
+    rows. One start can emit at most eight rows across wake, start effects,
+    and both players' paradox refresh. Preserve the original install-before-
+    start order for Wandering Spirit.
+    """
+    target = 1 - attacker
+    item = jnp.where(held_item_active(state, attacker), state.active_field('item', attacker)[0], ItemEnum.NONE)
+    allowed = contact & contact_reactions_allowed(state.ability[attacker, 0], item)
+    aroma = (defender_ability == AbilityEnum.LINGERING_AROMA) | (defender_ability == AbilityEnum.MUMMY)
+    override = allowed & aroma
+    swap = allowed & (defender_ability == AbilityEnum.WANDERING_SPIRIT)
+    own = state.ability_identity[attacker, 0]
+    other = state.ability_identity[target, 0]
+    override_ok = override & (own != defender_ability) & ~_contains(UNCHANGEABLE_ABILITIES, own) & (
+        state.active_field('current_hp', attacker)[0] > 0)
+    swap_ok = swap & ~_contains(SWAP_BLOCKED_ABILITIES, own) & ~_contains(SWAP_BLOCKED_ABILITIES, other) & (
+        jnp.all(state.active_field('current_hp') > 0))
+
+    history = state.events
+    state = state.replace(events=pending.empty_pending(1))
+    state, target_shield = _shield_blocks(state, target, swap_ok)
+    state, own_shield = _shield_blocks(state, attacker, override_ok | (swap_ok & ~target_shield))
+    blocks = (state.events,)
+    swap_success = swap_ok & ~target_shield & ~own_shield
+    override_success = override_ok & ~own_shield
+    changed = swap_success | override_success
+    first_identity = jnp.where(swap_success, other, defender_ability)
+    # Only the core flows between operations. Record each event with the
+    # identity and context at emission time, before subsequent installs.
+    operations = (
+        (changed, partial(_contact_install, player=attacker, identity=first_identity), 2),
+        (swap_success, partial(_contact_install, player=target, identity=own), 2),
+        (swap_success, partial(_contact_start, player=target), 8),
+        (changed, partial(_contact_start, player=attacker), 8),
+    )
+    for enabled, operation, size in operations:
+        state = state.replace(events=pending.empty_pending(size))
+        state = jax.lax.cond(enabled, operation, _identity, state)
+        blocks += (state.events,)
+    if grouped:
+        history = pending.commit_pending(history, *blocks)
+    else:
+        for block in blocks:
+            history = pending.commit_pending(history, block)
+    return state.replace(events=history)
 
 
 def _contact_override(state, *, player, identity):

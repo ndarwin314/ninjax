@@ -13,8 +13,8 @@ from flax import struct
 # Diagnostic-only process setting, fixed before JAX traces or fixtures are built.
 # Zero retains the normal layout while suppressing every event producer.
 _BENCH_CAPACITY = int(os.environ.get("NINJAX_BENCH_EVENT_CAPACITY", "128"))
-if _BENCH_CAPACITY not in (0, 16, 32, 40, 48, 64, 128):
-    raise ValueError("NINJAX_BENCH_EVENT_CAPACITY must be 0, 16, 32, 40, 48, 64, or 128")
+if _BENCH_CAPACITY not in (0, 16, 24, 32, 40, 48, 64, 128):
+    raise ValueError("NINJAX_BENCH_EVENT_CAPACITY must be 0, 16, 24, 32, 40, 48, 64, or 128")
 RECORD_EVENTS = _BENCH_CAPACITY != 0
 CAPACITY = _BENCH_CAPACITY or 128
 PACKED_EVENTS = os.environ.get("NINJAX_BENCH_PACKED_EVENTS", "0") == "1"
@@ -193,6 +193,25 @@ class EventBuffer:
         return (self.data[..., 5] if PACKED_EVENTS else self.data[..., 10])
 
 
+@struct.dataclass
+class GatedEvents(EventBuffer):
+    """Internal writer with a scalar lane gate. Its payload has the public layout."""
+    enabled: jax.Array
+
+    def history(self):
+        """Return the public history without the speculative write predicate."""
+        return EventBuffer(self.data, self.hp_fraction_change, self.count, self.overflow,
+                           self.apparent_slot, self.apparent_switch_to)
+
+
+def gate_events(state, enabled):
+    """Set the cumulative acceptance predicate before a speculative stage."""
+    e = state.events
+    return state.replace(events=GatedEvents(e.data, e.hp_fraction_change, e.count, e.overflow,
+                                            e.apparent_slot, e.apparent_switch_to,
+                                            jnp.asarray(enabled, bool).reshape(())))
+
+
 def emit(state, kind, target=-1, detail=0, before=0, after=0,
          hp_change=0, hp_fraction_change=0., enabled=True, apparent_after=None):
     """Append only actual events. Overflow is explicit and never overwrites history."""
@@ -209,11 +228,13 @@ def _append_event(e, active_index, source, cause, move, kind, target, detail, be
     if not RECORD_EVENTS:
         return e
     enabled = jnp.asarray(enabled).reshape(())
-    room = e.count < CAPACITY
+    if isinstance(e, GatedEvents):
+        enabled &= e.enabled
+    room = e.count < e.data.shape[0]
     target = jnp.asarray(target, jnp.int32).reshape(())
     slot, apparent = _event_slots(active_index, illusion_slot, target)
     row = _event_data(kind, source, target, slot, detail, cause, move, before, after, hp_change)
-    index = jnp.where(enabled & room, e.count, CAPACITY)
+    index = jnp.where(enabled & room, e.count, e.data.shape[0])
     e = e.replace(data=e.data.at[index].set(row.reshape(STORAGE_COLUMNS), mode='drop'),
                   hp_fraction_change=e.hp_fraction_change.at[index].set(jnp.asarray(hp_fraction_change, jnp.float32).reshape(()), mode='drop'),
                   count=e.count + (enabled & room).astype(jnp.int32),
@@ -259,21 +280,23 @@ def _append_boost_changes(events, context, target, slot, apparent, before, after
     """Compact ordered boost rows and append the ones that fit in the buffer."""
     stats = jnp.arange(before.size, dtype=jnp.int32)
     changed = before != after
+    if isinstance(events, GatedEvents):
+        changed &= events.enabled
     # The small prefix sum lowers to elementwise adds and slices under vmap.
     ranks = jax.lax.associative_scan(jnp.add, changed.astype(jnp.int32))
     count = events.count + ranks[-1]
     destinations = events.count + ranks - 1
-    fits = changed & (destinations < CAPACITY)
+    fits = changed & (destinations < events.data.shape[0])
     # Distinct out-of-range indices let the scatter drop unused rows.
-    indices = jnp.where(fits, destinations, CAPACITY + stats)
+    indices = jnp.where(fits, destinations, events.data.shape[0] + stats)
     rows = _event_data(EventKind.BOOST, context.source, target, slot, stats,
                        context.cause, context.move_id, before, after, 0)
     return events.replace(
         data=events.data.at[indices].set(rows, mode='drop', unique_indices=True),
         hp_fraction_change=events.hp_fraction_change.at[indices].set(0., mode='drop', unique_indices=True),
         apparent_slot=events.apparent_slot.at[indices].set(apparent, mode='drop', unique_indices=True),
-        count=jnp.minimum(count, CAPACITY),
-        overflow=events.overflow | (count > CAPACITY),
+        count=jnp.minimum(count, events.data.shape[0]),
+        overflow=events.overflow | (count > events.data.shape[0]),
     )
 
 

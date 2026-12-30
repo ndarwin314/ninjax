@@ -6,7 +6,7 @@ import pytest
 from ninjax.calculations.stats import StatBoosts
 from ninjax.records.events import CAPACITY, Cause, EventKind, emit
 from ninjax.side.updates import set_boosts, update_active_fields
-from unit_tests.test_battle import neutral_type
+from unit_tests.battle.test_battle import neutral_type
 
 
 @pytest.mark.jit

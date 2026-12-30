@@ -20,9 +20,9 @@ from tools import benchmark_move_pipeline as moves
 from tools import benchmark_staged_candidates as saved
 from tools import benchmark_staged_optimizations as optim
 from tools import benchmark_staged_step as bench
-from tools import staged_compact_candidates as compact
-from tools import staged_queue_gates as queue
-from tools import staged_route_experiments as routes
+from tools.staged import staged_compact_candidates as compact
+from tools.staged import staged_queue_gates as queue
+from tools.staged import staged_route_experiments as routes
 
 jax = bench.jax
 jnp = bench.jnp
@@ -283,7 +283,7 @@ def candidate_module(args, name):
         variant = "finish_delayed"
     if args.label == "on-4" and name == "forced":
         variant = "finalize_hit_full"
-    return stage, import_module(f"tools.{module}"), variant
+    return stage, import_module(f"tools.staged.{module}"), variant
 
 
 def stage_control(args, stage, gpu, tree):

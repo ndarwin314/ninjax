@@ -3,7 +3,7 @@ import jax
 import jax.numpy as jnp
 
 from ninjax.battle.environment import Battle
-from unit_tests.test_battle import neutral_type
+from unit_tests.battle.test_battle import neutral_type
 
 
 def test_forced_mask_transforms(neutral_type):

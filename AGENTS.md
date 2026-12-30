@@ -44,6 +44,15 @@ for projection and report interaction parity based on behavior checks.
 For Runpod experiments follow the [post-6A operating defaults](docs/runpod-test-preparation.md#operating-defaults-after-phase-6a)
 for cache reuse, profiling scope, transfers and monitoring through shutdown.
 
+- For routine staged GPU validation use width 65,536, shared move catalogue,
+  A7-1024, packed 32, R0 and a 16,384-lane status bucket with full-width
+  fallback. At width 32,768 use 8,192. Validate all 98,304 reference games.
+  Keep historical controls explicit.
+- Reuse eager CPU references only for identical inputs, source and settings.
+  Compare each candidate output. Record parity, warmup, barriers, trace
+  serialization and trajectory validation separately. Profile matched controls
+  and finalists after timing. Reserve restarts and capacity rebuilds for
+  experiments that require them.
 - Run relevant tests using the project environment after changing code. Ordinary
   mechanic tests run with JIT enabled. Pytest enables the persistent cache at
   `.profiling/jax-cache` by default.

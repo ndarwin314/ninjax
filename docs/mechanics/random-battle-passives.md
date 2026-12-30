@@ -51,7 +51,7 @@ inventory of the procedural item-selection code.
 
 ## Reference and validation
 
-`tools/record_passive_mechanics.cjs` uses the installed, pinned Showdown simulator
+`tools/showdown/record_passive_mechanics.cjs` uses the installed, pinned Showdown simulator
 at revision `23b41aa29e2ff5ff80e03f57b257b595a5852047`. It records real damage,
 stat/status, item-update, full-turn residual and move-reaction results. It does
 not require HTTP or a dependency install. The HTTP server is also available,
@@ -66,10 +66,10 @@ Substitute and status/ability timing.
 
 ```sh
 SHOWDOWN_REVISION=23b41aa29e2ff5ff80e03f57b257b595a5852047 \
-  node tools/record_passive_mechanics.cjs /home/mathy/pokemon-showdown
-.venv/bin/python -m pytest -q unit_tests/test_passive_mechanics.py
+  node tools/showdown/record_passive_mechanics.cjs /home/mathy/pokemon-showdown
+.venv/bin/python -m pytest -q unit_tests/reference/test_passive_mechanics.py
 .venv/bin/python -m pytest --run-jit -q \
-  unit_tests/test_passive_mechanics.py::test_passive_helpers_jit_vmap_scan
+  unit_tests/reference/test_passive_mechanics.py::test_passive_helpers_jit_vmap_scan
 .venv/bin/python -m tools.audit_random_battle_mechanics
 ```
 

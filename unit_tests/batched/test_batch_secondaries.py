@@ -9,7 +9,7 @@ from ninjax.enums.pokemon import StatEnum
 from ninjax.moves.effects import _roll_exclusive_secondary, secondary_effects
 from ninjax.teams.construction import make_move
 from ninjax.tree import stack
-from unit_tests.test_battle import neutral_type
+from unit_tests.battle.test_battle import neutral_type
 
 
 def _cumulative_roll(key, chances):

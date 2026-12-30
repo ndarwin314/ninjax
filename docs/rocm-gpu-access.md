@@ -69,5 +69,5 @@ done
 All six smoke cases passed on `rocm:0` with the Radeon RX 6650 XT. The
 smoke test verifies GPU access and execution. Use native trace graph launch
 counts to verify command-buffer use in the staged battle workload.
-[Staged GPU test matrix](staged-step-optimization-targets.md#gpu-test-matrix)
+[Staged GPU test matrix](experiments/staged-step-optimization-targets.md#gpu-test-matrix)
 

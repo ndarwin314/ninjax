@@ -15,7 +15,7 @@ import numpy as np
 from ninjax.records import events
 from ninjax.observations import observe
 from ninjax.battle.environment import Battle
-from unit_tests.test_battle import neutral_type
+from unit_tests.battle.test_battle import neutral_type
 
 def append(buffer, index):
     return events._append_event(

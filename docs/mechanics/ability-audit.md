@@ -15,7 +15,7 @@ Reference: the local Pokémon Showdown checkout at commit
 | Sturdy | Survives a lethal attack from full HP with one HP; does not protect against indirect damage. |
 | Multiscale | Halves attack damage only at full HP; indirect damage is unaffected. |
 
-The regression tests in `unit_tests/test_battle.py` cover these conditions,
+The regression tests in `unit_tests/battle/test_battle.py` cover these conditions,
 including non-triggering cases, JIT, a vmapped speed check, and Flash Fire under
 `vmap` and `scan`. Gravity's effect on Flying-type Ground immunity is covered as well.
 

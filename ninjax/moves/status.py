@@ -108,18 +108,29 @@ def _direct_status_move_split(args):
 
 def _pay_substitute_cost(s, *, player, cost):
     """Apply direct HP cost, then announce the new Substitute."""
-    s = pay_hp_cost(s, player, jnp.array([cost]))
-    v = s.volatile_status
-    s = s.replace(volatile_status=v.replace(substitute_hp=v.substitute_hp.at[player, 0].set(cost)))
+    s = _install_substitute(s, player=player, cost=cost)
     return emit(s, EventKind.CONDITION, player, detail=13, before=0, after=1)
 
 
-def create_substitute(state, player):
-    """Spend a quarter of maximum HP to create a switch-cleared Substitute."""
+def _install_substitute(s, *, player, cost):
+    """Resolve HP cost before announcing the new Substitute."""
+    s = pay_hp_cost(s, player, jnp.array([cost]))
+    v = s.volatile_status
+    return s.replace(volatile_status=v.replace(substitute_hp=v.substitute_hp.at[player, 0].set(cost)))
+
+
+def _substitute_terms(state, player):
+    """Return the exact cost and eligibility before paying any HP."""
     mon = state.active[player]
     cost = mon.max_hp // 4
     v = state.volatile_status
     eligible = (v.substitute_hp[player, 0] == 0) & (mon.max_hp > 1) & (4 * mon.current_hp[0] > mon.max_hp)
+    return cost, eligible
+
+
+def create_substitute(state, player):
+    """Spend a quarter of maximum HP to create a switch-cleared Substitute."""
+    cost, eligible = _substitute_terms(state, player)
     return jax.lax.cond(eligible, partial(_pay_substitute_cost, player=player, cost=cost), _identity, state)
 
 
@@ -440,26 +451,7 @@ def _instruct_status(key, state, *, attacker_idx):
 
 def _status_move_effects(key, state, attacker_idx, move, stat_index, boost_value):
     """Select a status handler, leaving forced switching to its dispatch path."""
-    ident = move.identifier[0]
-    # Special moves bypass generic status metadata. Unmatched identifiers
-    # explicitly select the generic handler, rather than relying on clamping.
-    branch = jnp.select(
-        ((ident == 156) | (ident == 220),  # Rest / Pain Split
-         ident == 262,                     # Memento
-         (ident == 271) | (ident == 415),   # Trick / Switcheroo
-         ident == 194,                     # Destiny Bond
-         ident == 164,                     # Substitute
-         jnp.isin(ident, jnp.array((272, 285, 380, 388, 493, 494) + TYPE_MOVES + STAT_MOVES + COPY_MOVES)),
-         (ident == 259) | (ident == 286),  # Torment / Imprison
-         (ident == 361) | (ident == 461) | (ident == 863),
-         (ident == 747) | (ident == 752) | (ident == 278),
-         ident == 575, jnp.isin(ident, jnp.array(RESIDUAL_STATUS_MOVES)),
-         jnp.isin(ident, jnp.array([187, 254, 256, 668, 235, 236, 234, 659])),
-         jnp.isin(ident, jnp.array(FIELD_CONDITION_MOVES)), ident == 689,
-         jnp.isin(ident, jnp.array([215, 775, 850, 868, 882]))),
-        (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14),
-        default=15,
-    )
+    branch = status_handler_index(move)
     return jax.lax.switch(
         branch,
         (
@@ -483,6 +475,30 @@ def _status_move_effects(key, state, attacker_idx, move, stat_index, boost_value
         ),
         key,
         state,
+    )
+
+
+def status_handler_index(move):
+    """Return the status handler selected by the move identifier."""
+    ident = move.identifier[0]
+    # Special moves bypass generic status metadata. Unmatched identifiers
+    # explicitly select the generic handler, rather than relying on clamping.
+    return jnp.select(
+        ((ident == 156) | (ident == 220),  # Rest / Pain Split
+         ident == 262,                     # Memento
+         (ident == 271) | (ident == 415),   # Trick / Switcheroo
+         ident == 194,                     # Destiny Bond
+         ident == 164,                     # Substitute
+         jnp.isin(ident, jnp.array((272, 285, 380, 388, 493, 494) + TYPE_MOVES + STAT_MOVES + COPY_MOVES)),
+         (ident == 259) | (ident == 286),  # Torment / Imprison
+         (ident == 361) | (ident == 461) | (ident == 863),
+         (ident == 747) | (ident == 752) | (ident == 278),
+         ident == 575, jnp.isin(ident, jnp.array(RESIDUAL_STATUS_MOVES)),
+         jnp.isin(ident, jnp.array([187, 254, 256, 668, 235, 236, 234, 659])),
+         jnp.isin(ident, jnp.array(FIELD_CONDITION_MOVES)), ident == 689,
+         jnp.isin(ident, jnp.array([215, 775, 850, 868, 882]))),
+        (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14),
+        default=15,
     )
 
 

@@ -7,7 +7,7 @@ from ninjax.enums.pokemon import Status
 from ninjax.moves.status import direct_status_move, do_status_move
 from ninjax.side.updates import update_active
 from ninjax.teams.construction import make_move
-from unit_tests.test_battle import neutral_type
+from unit_tests.battle.test_battle import neutral_type
 
 
 @pytest.mark.jit

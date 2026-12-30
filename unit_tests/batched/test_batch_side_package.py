@@ -13,7 +13,7 @@ from ninjax.enums.items import ItemEnum as I
 from ninjax.side.item_effects import consume, run_berry_abilities
 from ninjax.side.updates import update_active_fields
 from ninjax.tree import stack
-from unit_tests.test_battle import neutral_type
+from unit_tests.battle.test_battle import neutral_type
 
 
 def _step_episode(episode, unused, *, env):

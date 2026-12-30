@@ -2,13 +2,15 @@
 
 Start on the local machine, from the repository root. Finish packaging and
 checking the test inputs before renting a GPU. The commands below use the
-[Phase 6A damage screen](phase-six-a.md) as a worked example. For later phases,
+[Phase 6A damage screen](experiments/phase-six-a.md) as a worked example. For later phases,
 change the runner, case list, output paths and focused tests together.
+
+The [Phase 6G Runpod batch](experiments/phase-six-g.md#runpod-batch) covers the event rewrite, full-suite confirmation and stage reuse.
 
 ## Current catalogue workflow
 
-For the latest parity and performance commands, use the
-[handoff reproduction settings](gpu-handoff.md#reproduction-settings-and-evidence).
+For the earlier catalogue comparison, see the
+[archived reproduction settings](experiments/gpu-baselines.md#reproduction-settings-and-evidence).
 The historical damage screen below does not run the catalogue comparison.
 Keep the original 6C capture, the latest verified cache and a freshly built
 source overlay separate. The original catalogue source archive needed a
@@ -34,6 +36,85 @@ path and check the effective module locations.
 
 ## Operating defaults after Phase 6A
 
+For routine GPU validation, use the shared move catalogue, A7-1024,
+width 65,536 and the full 98,304-game reference through final drain.
+Use status lane compaction at capacity 16,384, packed 32 events with
+overflow recovery and R0 routing. Gather eligible status lanes in order,
+drop padded writes and execute the full route above capacity. The 8,192
+bucket at width 32,768 was measured in [6F](experiments/phase-six-f-results.md).
+The proportional bucket at 65,536 awaits GPU confirmation. Use the
+current [launcher](../tools/run_phase_six_d.sh) and current prepared
+sources together. Rebuild archived packages before using this default.
+
+```bash
+bash tools/run_phase_six_d.sh "$workspace" "$results"
+bash tools/run_phase_six_d.sh "$workspace" "$results" --execute
+```
+
+The first command previews the manifest. Check `options.status_capacity`
+and the compiled report's `status_capacity`. The default runs one complete
+A7 rollout. Explicit historical batches retain their comparison settings.
+The low-level `tools.phase_six_a` CLI accepts `--status-capacity 0` for
+a full-width status control.
+
+### Current package and confirmation
+
+Rebuild after source edits with the project virtual environment active.
+
+```bash
+bash tools/prepare_phase_six_e.sh --current "$PWD/.profiling/status-prep/transfer"
+```
+
+This verifies the 6F cache SHA-256 before packaging. Transfer the contents
+with symlinks dereferenced. On the pod, use a fresh workspace and the
+verified Python 3.14 runtime. For runtime extraction set
+`NINJAX_EXTRACT_SITE_PACKAGES=1` when invoking the generated unpack script.
+Use the verified image directly or add the extracted site-packages to
+PYTHONPATH as in the [6F procedure](experiments/phase-six-f.md#prepare-and-launch).
+
+For a change to the status path, run one of these matched plans in a fresh
+results directory. Append `--execute` after checking the preview.
+
+```bash
+bash tools/run_phase_six_f.sh "$workspace" "$results" status-check
+bash tools/run_phase_six_f.sh "$workspace" "$results" status-check-f4
+bash tools/run_phase_six_f.sh "$workspace" "$results" status-profile
+```
+
+- `status-check` runs three alternating pairs of full-width and compact
+  status at 65,536. The six complete trials use the original reference.
+- `status-check-f4` repeats the comparison at 3 × 32,768 with an 8,192
+  bucket. Each trial also runs a separate 40-batch sustained window.
+- `status-profile` replaces the default-width check when traces are needed.
+  It adds just two captures after timing, one per final-pair variant.
+  The historical `all` plan still reproduces the original 6F matrix.
+
+All three plans keep a single process, packed 32 and one compiled schedule
+with a replaceable status stage. Reset state, random inputs and counters
+between trials. Compare each pair and report the median gain and spread.
+Require parity and repeatable improvement of at least 5% to claim a speedup.
+Check exact-capacity, padded and forced-overflow cases locally as well.
+
+### Separate overhead from useful work
+
+The first-lane CPU reference cache is process-local and bounded to 16
+entries and 64 MiB of array data. The key includes scalar input values and
+tree metadata, PRNG representation, event settings, source fingerprint
+and runtime configuration. A hit skips only the eager reference calculation.
+Compare every candidate output and validate every complete trajectory.
+Inspect `parity_cache` in session reports and per-window deltas for paired
+runs. Each shard records `overhead_seconds` covering initialization, runner
+setup, warmup, parity, synchronization and trace work. Inspect trajectory
+validation separately. Some host intervals overlap GPU execution or other
+workers. Use elapsed wall time across workers for throughput.
+
+Keep the same writable persistent cache across compatible jobs. Check
+per-stage cache events and compare StableHLO fingerprints alongside source,
+JAX, CUDA, flags and shape metadata. Fingerprints are diagnostic evidence,
+not JAX cache keys. Set `JAX_EXPLAIN_CACHE_MISSES=true` on a diagnostic run
+to retain miss explanations and helper fingerprints. Avoid fresh processes,
+packed-24 rebuilds and full trace matrices in routine testing.
+
 Phase 6A produced 24.5 GB of results, including 36 profiler captures. Its
 damage screen reused compiled stages across candidates, but seven separate
 secondary runs each spent about seven to eight minutes lowering and building
@@ -42,7 +123,7 @@ executables. The following practices address both costs.
 ### Reuse compilation across cases and pods
 
 - Group compatible cases in one process. Pass repeated `--snapshot` options
-  and `--width 4096` to the [shared secondary runner](phase-six-a.md#phase-6a2-launch).
+  and `--width 4096` to the [shared secondary runner](experiments/phase-six-a.md#phase-6a2-launch).
   It checks valid outputs against unpadded S0 chunks. Keep the 24,576-lane
   synthetic panel as a separate shape.
 - Restore a trusted cache before starting JAX. Use the same writable
@@ -105,7 +186,7 @@ git rev-parse HEAD > "$prep/revision.txt"
 git status --short > "$prep/worktree.txt"
 export JAX_ENABLE_COMPILATION_CACHE=true
 export JAX_COMPILATION_CACHE_DIR="$PWD/.profiling/jax-cache"
-.venv/bin/python -m pytest -q unit_tests/test_phase_six_a.py \
+.venv/bin/python -m pytest -q unit_tests/benchmarks/test_phase_six_a.py \
   2>&1 | tee "$prep/tests.log"
 .venv/bin/python -m tools.phase_six_a --output /workspace/results/phase-six-a \
   --bank /workspace/bank --reference /workspace/reference \
@@ -159,7 +240,7 @@ docker build --platform linux/amd64 -t ninjax-cuda-test:phase6a .
 image="$prep/ninjax-phase6a.tar"
 docker save -o "$image" ninjax-cuda-test:phase6a
 docker run --rm -e JAX_PLATFORMS=cpu ninjax-cuda-test:phase6a \
-  python -m pytest --collect-only -q unit_tests/test_phase_six_a.py
+  python -m pytest --collect-only -q unit_tests/benchmarks/test_phase_six_a.py
 ```
 
 For code-only changes, package the reviewed working tree, including new
@@ -169,8 +250,11 @@ compiled objects and prior results. Keep the bank and reference separate.
 
 ```bash
 git ls-files -co --exclude-standard -- ninjax tools unit_tests docs/mechanics \
-  docs/phase-six-a.md main.py pytest.ini Dockerfile .dockerignore \
-  requirements.txt requirements-cuda.txt | LC_ALL=C sort -u > "$prep/source-files.txt"
+  docs/experiments/phase-six-a.md main.py pytest.ini Dockerfile .dockerignore \
+  requirements.txt requirements-cuda.txt |
+  while IFS= read -r path; do
+    if [ -f "$path" ]; then printf '%s\n' "$path"; fi
+  done | LC_ALL=C sort -u > "$prep/source-files.txt"
 less "$prep/source-files.txt"
 tar -czf "$prep/ninjax-pod-context.tar.gz" -T "$prep/source-files.txt"
 tar -dzf "$prep/ninjax-pod-context.tar.gz"
@@ -195,7 +279,7 @@ available alternatives and ask which to use. Follow the current Runpod
 provisioning instructions and the user's authorization for billing and uploads.
 
 - **Private registry.** Use the digest and read-only credential as described
-  in the [Phase 6A launch procedure](phase-six-a.md#launch-on-a-future-runpod).
+  in the [Phase 6A launch procedure](experiments/phase-six-a.md#launch-on-a-future-runpod).
   The image starts in `/opt/ninjax`. Arrange a working file transfer path
   before launch. The image's default sleep command provides no SSH server.
 - **Direct transfer.** Earlier runs used a matching Python base pod with

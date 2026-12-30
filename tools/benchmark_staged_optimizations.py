@@ -15,7 +15,7 @@ from types import SimpleNamespace
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from tools import benchmark_staged_step as bench
-from tools.staged_route_experiments import lower_route_candidate, route_adapter, route_eligible_mask
+from tools.staged.staged_route_experiments import lower_route_candidate, route_adapter, route_eligible_mask
 from ninjax.battle.types import Phase
 from ninjax.enums.abilities import AbilityEnum
 from ninjax.enums.pokemon import StatEnum

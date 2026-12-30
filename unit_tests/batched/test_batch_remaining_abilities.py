@@ -9,8 +9,8 @@ from ninjax.battle.switching import swap_is_alive
 from ninjax.enums.abilities import AbilityEnum as A
 from ninjax.side.item_effects import refresh_paradox
 from ninjax.side.queries import modify_stats
-from unit_tests.test_battle import neutral_type
-from unit_tests.test_remaining_abilities import ability_state
+from unit_tests.battle.test_battle import neutral_type
+from unit_tests.abilities.test_remaining_abilities import ability_state
 
 
 @pytest.mark.jit

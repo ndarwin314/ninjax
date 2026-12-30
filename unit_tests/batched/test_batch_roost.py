@@ -2,7 +2,7 @@
 import jax
 import jax.numpy as jnp
 
-from unit_tests.test_battle import neutral_type
+from unit_tests.battle.test_battle import neutral_type
 
 
 def test_effective_roost_types_trace(neutral_type):

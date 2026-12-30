@@ -16,6 +16,7 @@ from ninjax.enums.moves import MoveFlags, MoveType, SecondaryEffectType
 from ninjax.enums.pokemon import StatEnum, Status, Type
 from ninjax.knowledge import remember_ability, remember_item
 from ninjax.moves.model import Move, SECONDARY_SLOTS
+from ninjax.records import pending
 from ninjax.records.events import Cause, EventKind, emit
 from ninjax.restrictions import apply_disable, apply_hit_restriction
 from ninjax.side.field_conditions import add_toxic_spikes, set_terrain
@@ -30,6 +31,24 @@ from ninjax.side.status_effects import apply_confusion, set_status, status_block
 from ninjax.side.residual_conditions import apply_residual_secondary, clear_leech_seed
 from ninjax.side.trapping import apply_linked_trap, clear_binding
 from ninjax.side.updates import add_boosts, clear_boosts, conditional_add_boosts
+
+
+def cotton_down(state, defender_idx, is_cotton_down, *, buffered):
+    """Resolve a speed drop with at most three ordered event rows.
+
+    A reflection reveal, a stage change and its opposing-drop reaction can
+    each emit once. Only this local delta enters the conditional stat path.
+    The retained history supplies the final write gate and destination cursor.
+    """
+    history = state.events
+    if buffered:
+        # Reflection reveal, one speed change and a possible opposing-drop response.
+        state = state.replace(events=pending.empty_pending(3))
+    state = conditional_reduce_boosts(state, 1 - defender_idx, is_cotton_down, StatEnum.SPEED, 1, True,
+                                      source=defender_idx)
+    if buffered:
+        state = state.replace(events=pending.commit_pending(history, state.events))
+    return state
 
 
 def _after_every_hit_update_field(k, s, a):
@@ -177,8 +196,7 @@ def after_every_hit(
     state = conditional_add_boosts(state, defender_idx, is_stamina, StatEnum.DEFENSE, 1)
     # cotton down
     is_cotton_down = (defender_ability == AbilityEnum.COTTON_DOWN)
-    state = conditional_reduce_boosts(state, 1 - defender_idx, is_cotton_down, StatEnum.SPEED, 1, True,
-                                      source=defender_idx)
+    state = cotton_down(state, defender_idx, is_cotton_down, buffered=pending.COTTON)
     # seed sower
     state = set_terrain(state, TerrainEnum.GRASSY * (defender_ability==AbilityEnum.SEED_SOWER), 5)
     # Only one of these abilities can react. Share the stage write and event

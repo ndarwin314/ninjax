@@ -7,7 +7,7 @@ from ninjax.enums.items import ItemEnum as I
 from ninjax.enums.moves import MoveType
 from ninjax.side.item_effects import custap_priorities
 from ninjax.side.updates import update_active_fields
-from unit_tests.test_battle import neutral_type
+from unit_tests.battle.test_battle import neutral_type
 
 
 def queued_custap(state):

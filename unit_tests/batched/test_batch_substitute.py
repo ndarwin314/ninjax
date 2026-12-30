@@ -3,7 +3,7 @@ import jax
 import jax.numpy as jnp
 
 from ninjax.records.hits import HitOutcome, HitRecipient, record_hit
-from unit_tests.test_battle import neutral_type
+from unit_tests.battle.test_battle import neutral_type
 
 
 def test_hit_record_shapes_under_jax_transforms(neutral_type):

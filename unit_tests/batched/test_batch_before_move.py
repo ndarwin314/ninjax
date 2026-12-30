@@ -4,7 +4,7 @@ import jax.numpy as jnp
 import pytest
 
 from ninjax.battle.interruptions import before_move
-from unit_tests.test_battle import neutral_type
+from unit_tests.battle.test_battle import neutral_type
 
 
 @pytest.mark.jit

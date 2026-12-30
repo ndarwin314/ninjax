@@ -5,7 +5,7 @@ import pytest
 
 from ninjax.battle.switching import execute_forced_switch, prepare_forced_switch
 from ninjax.enums.abilities import AbilityEnum
-from unit_tests.test_battle import neutral_type
+from unit_tests.battle.test_battle import neutral_type
 
 
 def prepared_switch(key, state):

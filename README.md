@@ -57,7 +57,7 @@ the compiled function. No running Showdown server is needed for this example.
 ## Validation
 
 ```bash
-.venv/bin/python -m pytest unit_tests/test_showdown_reference.py unit_tests/test_prototype.py
+.venv/bin/python -m pytest unit_tests/reference/test_showdown_reference.py unit_tests/reference/test_prototype.py
 ```
 
 The [reference corpus](unit_tests/fixtures/showdown/README.md) includes ten completed
@@ -95,13 +95,16 @@ For Python callers, `ninjax.teams.curated.load_sets` reads the exports,
 and `vmap` and leaves the key management to the caller.
 
 ```bash
-.venv/bin/python -m pytest unit_tests/test_curated.py unit_tests/test_prototype.py
+.venv/bin/python -m pytest unit_tests/reference/test_curated.py unit_tests/reference/test_prototype.py
 ```
 
 The curated acceptance cases run complete seeded battles for seeds 0, 17 and
 42. The runner shares its compiled step across generated teams.
 
 ## Routine tests and compiled validation
+
+Find suites by subject in the [test guide](unit_tests/README.md).
+The [tools guide](tools/README.md) lists benchmark runners and analysis utilities.
 
 Routine mechanics checks run with JIT enabled, so calls wrapped in `jax.jit`
 compile and use the persistent compilation cache:

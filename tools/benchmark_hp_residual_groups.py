@@ -24,8 +24,8 @@ from tools import benchmark_move_pipeline as moves
 from tools import benchmark_staged_candidates as saved
 from tools import benchmark_staged_optimizations as optim
 from tools import benchmark_staged_step as bench
-from tools import staged_field_gate_candidate as field_gate
-from tools import staged_hp_residual_candidate as candidate
+from tools.staged import staged_field_gate_candidate as field_gate
+from tools.staged import staged_hp_residual_candidate as candidate
 
 
 def arguments():

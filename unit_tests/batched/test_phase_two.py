@@ -6,7 +6,7 @@ from ninjax.teams.construction import make_move
 
 import pytest
 
-from tools import staged_queue_gates as gates
+from tools.staged import staged_queue_gates as gates
 
 
 @pytest.mark.parametrize("actions", [0, 1, 2, 3, 6])

@@ -24,8 +24,8 @@ from tools import benchmark_move_pipeline as moves
 from tools import benchmark_staged_candidates as saved
 from tools import benchmark_staged_optimizations as optim
 from tools import benchmark_staged_step as bench
-from tools import staged_action_gate_candidates as actions
-from tools import staged_forced_switch_gate_candidate as hit
+from tools.staged import staged_action_gate_candidates as actions
+from tools.staged import staged_forced_switch_gate_candidate as hit
 
 jax = bench.jax
 FUSIONS = {

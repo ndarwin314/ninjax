@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from tools import benchmark_staged_step as bench
 from tools import benchmark_staged_optimizations as experiments
-from tools.staged_route_experiments import route_eligible_mask
+from tools.staged.staged_route_experiments import route_eligible_mask
 from ninjax.enums.moves import HitRule
 from ninjax.enums.pokemon import Type
 from ninjax.records.hits import HitOutcome
