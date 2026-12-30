@@ -20,10 +20,12 @@ def prepare_eligible(data):
 
 def _clear_events(state, accepted):
     """Clear previous transition events only for accepted decisions."""
-    events = state.battle.events
+    events = state.event_history
+    if events.announcements is None:
+        events = events.with_move_announcements()
     empty = EventBuffer.empty()
     events = jax.tree.map(partial(jnp.where, accepted), empty, events)
-    return state.replace(battle=state.battle.replace(events=events))
+    return state.with_transition_events(events)
 
 
 def _keep_state(state, actions):
@@ -77,6 +79,7 @@ def _finish_lane(state, accepted):
 def _prepare_batch(data):
     """Gate queue construction and replacement separately for a full batch."""
     state, actions, valid, accepted = data
+    state = state.separate_history()
     queue, replacement = prepare_eligible(data)
 
     # Clear event buffers before either callback, preserving rejected lanes.

@@ -77,7 +77,7 @@ def play(record, policy, step, limit):
         state, timestep = step(state, action)
         if bool(timestep.extras['invalid_action']):
             raise RuntimeError(f'Invalid action in game {game}, step {len(trace)}')
-        events = state.battle.events
+        events = state.event_history
         trace.append(dict(actions=action.encode().tolist(), tera=action.transformation.tolist(),
                           count=int(events.count), overflow=bool(events.overflow)))
         if bool(events.overflow) or bool(timestep.last()):

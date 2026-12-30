@@ -41,8 +41,9 @@ def indices(example, setting):
     paths, _ = jax.tree_util.tree_flatten_with_path(example)
     result = []
     for field in fields:
-        suffix = f".events.{field}"
-        matches = [i for i, (path, _) in enumerate(paths) if jax.tree_util.keystr(path).endswith(suffix)]
+        suffixes = (f".events.{field}", f".transition_events.{field}")
+        matches = [i for i, (path, _) in enumerate(paths)
+                   if jax.tree_util.keystr(path).endswith(suffixes)]
         if len(matches) != 1:
             raise ValueError(f"Expected one live event {field} leaf, found {len(matches)}")
         result.append(matches[0])
@@ -58,9 +59,9 @@ def copy_episode(state, setting):
     fields = selected_fields(setting)
     if not fields:
         return state
-    events = state.battle.events
+    events = state.event_history
     values = {name: jnp.array(getattr(events, name), copy=True) for name in fields}
-    return state.replace(battle=state.battle.replace(events=events.replace(**values)))
+    return state.store_battle(state.battle_with_writer().replace(events=events.replace(**values)))
 
 
 def combined_mode():
@@ -80,7 +81,8 @@ def assert_context_is_core(tree, example):
     context = tree.unflatten(example)[0]
     paths, _ = jax.tree_util.tree_flatten_with_path(context)
     for path, _ in paths:
-        if any(jax.tree_util.keystr(path).endswith(f".events.{name}") for name in FIELDS):
+        if any(jax.tree_util.keystr(path).endswith((f".events.{name}", f".transition_events.{name}"))
+               for name in FIELDS):
             raise ValueError("Damage donation requires core-only retained context")
 
 

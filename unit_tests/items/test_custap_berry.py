@@ -258,7 +258,7 @@ def test_public_step_consumes_before_actions(neutral_type):
         out, timestep = battle.step(episode, attacks())
     assert not timestep.extras['invalid_action']
     assert out.battle.active_field('item', 0)[0] == I.NONE
-    events = out.battle.events
+    events = out.event_history
     consumed = events.valid & (events.kind == EventKind.ITEM) & (events.detail == I.CUSTAP_BERRY)
     moves = events.valid & (events.kind == EventKind.MOVE)
     assert jnp.argmax(consumed) < jnp.argmax(moves)

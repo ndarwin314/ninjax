@@ -20,7 +20,7 @@ def _keep_state(state):
 def _steal_and_reveal(state, *, recipient, holder, ability):
     """Transfer a valid held item and reveal the ability only on success."""
     before = state.active_field('item', holder)[0]
-    state = steal_item(state, recipient, holder)
+    state = steal_item(state, recipient, holder, buffered=False)
     transferred = (before != I.NONE) & (state.active_field('item', holder)[0] == I.NONE)
     state = remember_ability(state, recipient, ability, transferred)
     previous = state.event_context

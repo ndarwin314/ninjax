@@ -45,6 +45,7 @@ BINDINGS = {
 # Phase 6G predates the later production residual and item delta rewrites.
 # These are fixed controls, rather than additional Phase 6G experimental arms.
 LEGACY_BINDINGS = ((residuals, 'RESIDUAL_EVENT_DELTAS'),
+                   (residuals, '_PENDING_HP_GROUPS'),
                    (item_effects, 'ITEM_EVENT_DELTAS'))
 
 
@@ -88,7 +89,7 @@ class Pool:
         """Compare every warmup lane's history, public views and key outside timing."""
         started = perf_counter()
         state, timestep, accepted = output
-        values = jax.device_get((state.battle.events, timestep.observation.transitions,
+        values = jax.device_get((state.event_history, timestep.observation.transitions,
                                  jax.random.key_data(state.key), accepted))
         if np.any(values[0].overflow):
             raise RuntimeError('Unexpected packed event overflow during warmup')

@@ -23,7 +23,7 @@ def test_illusion_observation_and_event_snapshot(neutral_type):
     episode, first = env.reset(key)
     assert first.observation.active.slot[1, 1] == 5
     assert not first.observation.team.hp_known[1, 1, 0]
-    disguised = record_public_moves(episode.battle, 0, 0, jnp.array([33, 0, 0, 0]),
+    disguised = record_public_moves(episode.battle_with_writer(), 0, 0, jnp.array([33, 0, 0, 0]),
         jnp.array([True, False, False, False]), jnp.bool_(True))
     disguised = remember_item(disguised, 0, ItemEnum.LEFTOVERS)
     appearance = env.observe(episode.replace(battle=disguised))
@@ -33,7 +33,7 @@ def test_illusion_observation_and_event_snapshot(neutral_type):
     assert not appearance.team.item_known[1, 1, 0]
     disguised = emit(disguised, EventKind.MOVE, 0, detail=1)
     disguised = break_illusion(disguised, 0)
-    episode = episode.replace(battle=disguised, revealed=episode.revealed.at[0, 0].set(True))
+    episode = episode.store_battle(disguised).replace(revealed=episode.revealed.at[0, 0].set(True))
     observed = env.observe(episode)
     assert observed.active.slot[1, 1] == 0
     assert observed.transitions.slot[1, 0] == 5
@@ -92,7 +92,7 @@ def test_tera_type_follows_the_apparent_slot(neutral_type):
         tera_type=state.team.tera_type.at[0, 0, 0].set(Type.FIRE))
     env = Battle(team, BattleParams(information_mode=InformationMode.HIDDEN))
     episode, _ = env.reset(key)
-    observed = env.observe(episode.replace(battle=terastallize(episode.battle, 0)))
+    observed = env.observe(episode.store_battle(terastallize(episode.battle_with_writer(), 0)))
     assert observed.team.tera_type[1, 1, 5] == Type.FIRE
     assert observed.team.is_terastallized[1, 1, 5]
     assert not observed.team.tera_type_known[1, 1, 0]

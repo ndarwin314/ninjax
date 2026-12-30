@@ -3,9 +3,10 @@
 A caller builds teams, passes them to `Battle(teams, params)`, and calls
 `reset(key)` followed by `step(state, actions)`. The environment returns
 `EpisodeState` and a Jumanji time step. `EpisodeState` owns the PRNG key,
-decision phase, and pending turn. Its `BattleState` owns the team arrays,
-active slots, conditions, mechanic state, and transition buffer. The player
-dimension is internal to a single battle. Batching adds a separate outer axis.
+decision phase, pending turn, and committed `transition_events`. Its
+`BattleState` owns the team arrays, active slots, conditions, and mechanic
+state. Public decision states keep `battle.events` empty. The player dimension
+is internal to one battle. Batching adds a separate outer axis.
 
 The optional [shared move catalogue](experiments/shared-move-catalogue.md) keeps immutable
 move definitions in static metadata. The teams package builds and interns
@@ -14,13 +15,14 @@ battle state retains per-slot PP, disabled status and independent snapshots.
 
 The [staged GPU validation runner](runpod-test-preparation.md#operating-defaults-after-phase-6a)
 compacts eligible status lanes in the routing adapter. It preserves the
-scalar callback, original lane order and full-width overflow path. Public
-`Battle.step` semantics and the episode state schema are unchanged.
+scalar callback, original lane order and full-width overflow path. Staged
+decision boundaries use the same episode-owned history as `Battle.step`.
 
 Use `BattleState.core()` or `EpisodeState.core()` for snapshots and
 queries that do not read or write transition rows. The scheduler saves
-the pre-action core and event count. The public step keeps its nested JAX
-branches. The staged step uses [core rollback](../ninjax/battle/rollback.py)
+the pre-action core and event count. The scalar scheduler opens local writers
+for emitting phases and commits their prefixes to the outer transition.
+The public step keeps its nested JAX branches. The staged step uses [core rollback](../ninjax/battle/rollback.py)
 by default for six speculative move snapshots. Both paths share queue
 preparation, action completion and called-move cleanup. See the
 [event ownership rules](components/observations.md#internal-event-ownership)

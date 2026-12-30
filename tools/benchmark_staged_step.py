@@ -35,6 +35,7 @@ from ninjax.battle.environment import Battle
 from ninjax.battle.types import BattleAction, Phase, Transformation
 from ninjax.moves import execution, routing
 from ninjax.records.events import CAPACITY, PACKED_EVENTS, RECORD_EVENTS, EventBuffer, TransitionEvents, gate_events, unpack_data
+from ninjax.records.events import resize_move_announcements
 from ninjax.records.pending import commit_pending, empty_pending
 from ninjax.tree import stack
 from tools.benchmark_execution import _arguments, _report, _watch_rss
@@ -93,6 +94,9 @@ def validate(data, *, env):
     """Validate a typed or legacy action with the public acceptance condition."""
     state, legacy = data
     actions = legacy if isinstance(legacy, BattleAction) else BattleAction.from_legacy(legacy)
+    state = state.separate_history()
+    if state.event_history.announcements is None:
+        state = state.with_transition_events(state.event_history.with_move_announcements())
     valid = validate_action(env, state, actions)
     accepted = valid & (state.phase != Phase.TERMINAL)
     return state, actions, valid, accepted
@@ -100,7 +104,7 @@ def validate(data, *, env):
 
 def start_turn(state, actions):
     """Clear events and execute the normal decision setup."""
-    state = state.replace(battle=state.battle.replace(events=EventBuffer.empty()))
+    state = state.with_transition_events(EventBuffer.empty())
     return begin_turn(state, actions)
 
 
@@ -112,6 +116,7 @@ def reject_turn(state, _):
 def prepare(data):
     """Apply queue setup or replacement for an accepted decision."""
     state, actions, valid, accepted = data
+    state = state.separate_history()
     state, finished_replacement = lax.cond(accepted, start_turn, reject_turn, state, actions)
     return state, finished_replacement, valid, accepted
 
@@ -402,7 +407,7 @@ def accept_action(args, _):
 def reject_action(completed, state):
     """Restore the original core with the unchanged live event history."""
     history = completed[2].events
-    return state.replace(battle=state.battle.replace(events=history))
+    return state.with_transition_events(history)
 
 
 def retire_action(data):
@@ -492,6 +497,8 @@ def _project_events(block):
     projected = jax.tree.map(
         lambda x: x[(slice(None),) * axis + (slice(CAPACITY),)] if x.ndim > axis else x,
         block)
+    if isinstance(block, EventBuffer):
+        projected = projected.replace(announcements=resize_move_announcements(block.announcements, CAPACITY))
     return projected.replace(count=np.minimum(block.count, CAPACITY),
                              overflow=block.overflow | (block.count > CAPACITY))
 
@@ -499,12 +506,17 @@ def _project_events(block):
 def check_diagnostic_reference(actual, expected):
     """Compare retained rows and both views, checking all other leaves strictly."""
     actual = to_host(actual)
-    events = actual[0].battle.events
-    baseline = expected[0].battle.events
+    events = actual[0].event_history
+    baseline = expected[0].event_history
+    canonical = events
     if PACKED_EVENTS:
         # Decode only after transfer. Player views are already in public form.
-        canonical = events.replace(data=unpack_data(events.data))
-        actual = (actual[0].replace(battle=actual[0].battle.replace(events=canonical)), *actual[1:])
+        canonical = canonical.replace(data=unpack_data(events.data))
+    if baseline.announcements is None:
+        # Older archived oracles compare stored rows and observable state.
+        canonical = canonical.replace(announcements=None)
+    actual = (actual[0].with_transition_events(canonical), *actual[1:])
+    expected = (expected[0].separate_history(), *expected[1:])
     counts = np.asarray(events.count).reshape(-1)
     distinct, frequencies = np.unique(counts, return_counts=True)
     metrics = {"capacity": CAPACITY, "recording": RECORD_EVENTS,

@@ -9,6 +9,7 @@ from ninjax.enums.items import ItemEnum as I
 from ninjax.enums.pokemon import Status
 from ninjax.moves.routing import move_hits
 from ninjax.moves.status import do_status_move
+from ninjax.records.events import EventKind
 from ninjax.side.updates import update_active
 from ninjax.teams.construction import make_move
 from unit_tests.battle.test_battle import neutral_type
@@ -28,6 +29,10 @@ def test_pain_split_sets_hp_and_bypasses_damage_abilities(neutral_type):
     _, out = do_status_move(key, state, 0, make_move('Pain Split'), 0, 0)
     assert out.active.current_hp[1, 0] == 60
     assert out.active.current_hp[0, 0] == 60 + state.active.max_hp[0] // 4
+    start = int(state.events.count)
+    assert jnp.array_equal(out.events.kind[start:start + 4],
+                           jnp.array([EventKind.HP, EventKind.HP, EventKind.ITEM, EventKind.HP]))
+    assert jnp.array_equal(out.events.target[start:start + 4], jnp.array([0, 1, 0, 0]))
 
 
 @pytest.mark.parametrize('blocked', ['none', 'full', 'sleep', 'insomnia', 'electric', 'misty'])
@@ -48,10 +53,16 @@ def test_rest_replaces_status_only_when_sleep_succeeds(neutral_type, blocked):
         assert jnp.array_equal(out.active.current_hp, state.active.current_hp)
         assert jnp.array_equal(out.active.status, state.active.status)
         assert jnp.array_equal(out.active.sleep_counter, state.active.sleep_counter)
+        assert out.events.count == state.events.count
+        assert out.events.overflow == state.events.overflow
+        assert jnp.array_equal(out.events.data, state.events.data)
     else:
         assert out.active.current_hp[0, 0] == state.active.max_hp[0]
         assert out.active.status[0, 0] == Status.SLEEP
         assert out.active.sleep_counter[0, 0] == 3
+        start = int(state.events.count)
+        assert jnp.array_equal(out.events.kind[start:start + 4],
+                               jnp.array([EventKind.STATUS, EventKind.STATUS, EventKind.STATUS, EventKind.HP]))
 
 
 def test_rest_sleep_duration(neutral_type):

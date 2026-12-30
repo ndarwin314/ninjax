@@ -26,6 +26,7 @@ from ninjax.moves.model import Move
 from ninjax.moves.properties import substitute_intercepts
 from ninjax.records.events import Cause, EventKind, emit
 from ninjax.records.hits import HitOutcome, HitRecipient, record_hit
+from ninjax.records.pending import commit_pending, empty_pending
 from ninjax.side.residual_conditions import root_healing
 from ninjax.side.hp_effects import take_damage_value
 from ninjax.side.illusion import break_illusion
@@ -66,6 +67,32 @@ def _damage_hit_target(s, *, target_idx, damage, attacker_idx, defender_ability,
     """Commit calculated hit damage with its attacker's source attribution."""
     return take_damage_value(s, target_idx, damage, True, source=attacker_idx,
                              attack_defender_ability=defender_ability, activate_items=activate_items)
+
+
+def _commit_hit_recipient(state, *, intercepted, target_idx, damage, attacker_idx, defender_ability,
+                          activate_items):
+    """Buffer the HP or Substitute hit through the subsequent Illusion reveal."""
+    history = state.events
+    # The direct hit can emit HP plus a faint, Focus Sash, or up to three
+    # Sitrus reaction rows. The held items are exclusive; Illusion adds one.
+    state = state.replace(events=empty_pending(5))
+    state = jax.lax.cond(
+        intercepted,
+        partial(_damage_substitute, target_idx=target_idx, damage=damage),
+        partial(
+            _damage_hit_target,
+            target_idx=target_idx,
+            damage=damage,
+            attacker_idx=attacker_idx,
+            defender_ability=defender_ability,
+            activate_items=activate_items,
+        ),
+        state,
+    )
+    # A direct damaging hit reveals Illusion before later hit reactions.
+    state = jax.lax.cond(~intercepted & (damage[0] > 0),
+                         partial(break_illusion, player=target_idx), _identity, state)
+    return state.replace(events=commit_pending(history, state.events))
 
 
 def _final_gambit_faint(state, *, attacker_idx):
@@ -372,22 +399,10 @@ def resolve_damaging_hit(key, state: BattleState, attacker_idx, move: Move, hit_
                        jnp.minimum(damage, jnp.maximum(0, defender.current_hp - 1)), damage)
     disguise, ice_face = shield_form(state, target_idx, hit_defender.ability[0], move.move_type[0], ~intercepted)
     damage = jnp.where(disguise | ice_face, 0, damage)
-    state = jax.lax.cond(
-        intercepted,
-        partial(_damage_substitute, target_idx=target_idx, damage=damage),
-        partial(
-            _damage_hit_target,
-            target_idx=target_idx,
-            damage=damage,
-            attacker_idx=attacker_idx,
-            defender_ability=hit_defender.ability,
-            activate_items=~defer_hp_items,
-        ),
-        state,
-    )
-    # A direct damaging hit reveals Illusion before later hit reactions.
-    state = jax.lax.cond(~intercepted & (damage[0] > 0),
-                         partial(break_illusion, player=target_idx), _identity, state)
+    state = _commit_hit_recipient(
+        state, intercepted=intercepted, target_idx=target_idx, damage=damage,
+        attacker_idx=attacker_idx, defender_ability=hit_defender.ability,
+        activate_items=~defer_hp_items)
     actual_loss = state.volatile_status.move_history.last_damage[target_idx]
     # Preparation reactions are OnHit effects and do not cross a Substitute.
     queued = state.volatile_status.queued_move
@@ -427,6 +442,10 @@ def resolve_damaging_hit(key, state: BattleState, attacker_idx, move: Move, hit_
     # the per-attempt record reports, including when the doll just broke.
     intercepted = result.recipient == HitRecipient.SUBSTITUTE
     actual_loss = jnp.reshape(result.damage, (1,))
+    writer = state.events
+    # Fling release (one), thrown item effects (up to eight), thaw (one),
+    # and drain or Liquid Ooze (up to four) precede the on-hit reactions.
+    state = state.replace(events=empty_pending(14))
     state = release_fling_item(state, attacker_idx, move.flung_item[0])
     state = jax.lax.cond(early_item & ~intercepted,
         partial(_early_item_effects, player=attacker_idx, target=target_idx, move=move), _identity, state)
@@ -443,6 +462,8 @@ def resolve_damaging_hit(key, state: BattleState, attacker_idx, move: Move, hit_
         _identity,
         state,
     )
+
+    state = state.replace(events=commit_pending(writer, state.events))
 
     key, state = jax.lax.cond(
         intercepted,
@@ -469,6 +490,10 @@ def resolve_damaging_hit(key, state: BattleState, attacker_idx, move: Move, hit_
                                      ~intercepted & move.contact[0] & ((actual_loss[0] > 0) | zero_damage_contact))
     # Knock Off removes the item after a real hit, only if the attacker survives.
     holder_ability = ability_against_move(state, target_idx, move)[0]
+    writer = state.events
+    # Knock Off cannot share this branch with Thief or Covet. The latter
+    # can publish three transfer rows and nine recipient item-reaction rows.
+    state = state.replace(events=empty_pending(12))
     state = jax.lax.cond(
         (ident == 282) & ~intercepted & (state.active_field('current_hp', attacker_idx)[0] > 0),
         partial(_knock_off_item, target_idx=target_idx, attacker_idx=attacker_idx, holder_ability=holder_ability),
@@ -476,7 +501,9 @@ def resolve_damaging_hit(key, state: BattleState, attacker_idx, move: Move, hit_
         state,
     )
     state = jax.lax.cond(theft & ~intercepted,
-        partial(steal_item, recipient=attacker_idx, holder=target_idx, holder_ability=holder_ability), _identity, state)
+        partial(steal_item, recipient=attacker_idx, holder=target_idx, holder_ability=holder_ability,
+                buffered=False), _identity, state)
+    state = state.replace(events=commit_pending(writer, state.events))
     key, state = jax.lax.cond(
         ~intercepted | jnp.any(move.secondaries.user_stages != 0),
         partial(_run_secondary_effects, attacker_idx=attacker_idx, move=move,

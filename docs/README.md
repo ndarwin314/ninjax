@@ -18,6 +18,7 @@ Start with the [project examples](../README.md) and [contributor instructions](.
 
 | Goal | Guide |
 | --- | --- |
+| Continue the event-history refactor | [Agent handoff](event-refactor-handoff.md) |
 | Resume GPU work | [GPU handoff](gpu-handoff.md) and [optimization plan](optimization-plans.md) |
 | Reduce event-history traffic | [Elimination guide](event-history.md) and [source index](event-history-sites.md) |
 | Find a command or prepare a run | [Tools](../tools/README.md), [Runpod preparation](runpod-test-preparation.md) and [ROCm access](rocm-gpu-access.md) |

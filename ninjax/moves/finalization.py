@@ -14,6 +14,7 @@ from ninjax.moves.theft import magician_after_move, pickpocket_after_move
 from ninjax.pokemon import Pokemon
 from ninjax.records.events import Cause, EventKind, emit
 from ninjax.records.hits import HitOutcome, HitRecipient
+from ninjax.records.pending import commit_pending, empty_pending
 from ninjax.side.faint_effects import direct_faint
 from ninjax.side.hp_effects import pay_hp_cost, take_damage_value
 from ninjax.side.item_effects import after_hp_change, consume, update_items
@@ -69,7 +70,7 @@ def _apply_move_recoil(state, player, move, hp_lost):
                         _identity, state)
 
 
-def finish_damaging_move(state: BattleState, attacker_idx, move: Move, hp_lost, defender: Pokemon, self_effect=True) -> BattleState:
+def _finish_damaging_move(state: BattleState, attacker_idx, move: Move, hp_lost, defender: Pokemon, self_effect=True) -> BattleState:
     """Run once-per-move effects before the action faint checkpoint.
 
     ``hp_lost`` is the total HP removed from Pokémon and Substitutes.
@@ -98,7 +99,7 @@ def finish_damaging_move(state: BattleState, attacker_idx, move: Move, hp_lost, 
         _identity,
         state,
     )
-    state = after_move_finished(state, 1-attacker_idx, attacker_idx, move)
+    state = after_move_finished(state, 1-attacker_idx, attacker_idx, move, buffered=False)
     after_secondary = ~(suppressed & (state.ability[attacker_idx, 0] == AbilityEnum.SHEER_FORCE))
     state = pickpocket_after_move(state, attacker_idx, move, enabled=after_secondary)
     # The attacker's after-secondary callbacks are collected before Magician
@@ -116,6 +117,25 @@ def finish_damaging_move(state: BattleState, attacker_idx, move: Move, hp_lost, 
     return state
 
 
+def finish_damaging_move(state: BattleState, attacker_idx, move: Move, hp_lost, defender: Pokemon, self_effect=True) -> BattleState:
+    """Resolve the complete damaging-move aftermath with ordered local rows."""
+    finish = partial(_finish_damaging_move, attacker_idx=attacker_idx, move=move,
+                     hp_lost=hp_lost, defender=defender, self_effect=self_effect)
+    # Per callback: recoil 4, two conditions, target reaction 9, each
+    # ability theft up to 13 including White Herb, post-move effects 4,
+    # Sparkling Aria 1, self-KO 2, plus one row per self-stage slot.
+    return _finish_with_pending(state, finish, capacity=48 + move.self_stat.size)
+
+
+def _finish_with_pending(state, finish, *, capacity):
+    """Run an ordered finalization block and append its bounded event prefix."""
+    history = state.events
+    # If history is smaller, later rows only make its overflow flag sticky.
+    local = min(capacity, history.data.shape[0])
+    result = finish(state.replace(events=empty_pending(local)))
+    return result.replace(events=commit_pending(history, result.events))
+
+
 def _finish_sparkling_aria(state, player):
     """Consume the landed secondary and cure the target if the user survived."""
     target = 1 - player
@@ -129,7 +149,7 @@ def _finish_sparkling_aria(state, player):
     return update_active_fields(state, target, status=jnp.where(cure, Status.NONE, status))
 
 
-def finish_attempt(state, player, move):
+def _finish_attempt(state, player, move):
     """Resolve effects that depend on the recorded outcome of a move attempt."""
     outcome = state.hit_results[0].outcome
     failed = (outcome == HitOutcome.MISS) | (outcome == HitOutcome.BLOCKED) | (outcome == HitOutcome.IMMUNE) | (outcome == HitOutcome.PROTECTED)
@@ -153,6 +173,13 @@ def finish_attempt(state, player, move):
             state,
         ),
     )
+
+
+def finish_attempt(state, player, move):
+    """Resolve a failed attempt and commit its ordered cleanup events."""
+    # Stockpile reversal emits two rows, recoil at most four, and each
+    # holder's item update at most nine, including White Herb restoration.
+    return _finish_with_pending(state, partial(_finish_attempt, player=player, move=move), capacity=24)
 
 
 def _struggle_recoil(state, *, player):
@@ -184,8 +211,16 @@ def after_move(state, player, move, dealt_damage, *, callback_item=None):
     return jax.lax.cond(spray, partial(_apply_throat_spray, player=player), _identity, state)
 
 
-def after_move_finished(state: BattleState, defender_idx, attacker_idx, move, damage=None):
+def after_move_finished(state: BattleState, defender_idx, attacker_idx, move, damage=None, *, buffered=True):
     """Resolve target threshold abilities before their deferred berry update."""
+    apply = partial(_finish_target, defender_idx=defender_idx, attacker_idx=attacker_idx,
+                    move=move, damage=damage)
+    # Delayed damage also calls this checkpoint outside ordinary finalization.
+    return _finish_with_pending(state, apply, capacity=9) if buffered else apply(state)
+
+
+def _finish_target(state, *, defender_idx, attacker_idx, move, damage):
+    """Write the ability reveal and stages before the target's item check."""
     hits = state.hit_results[:]
     actual = (hits.outcome == HitOutcome.HIT) & (hits.recipient == HitRecipient.POKEMON)
     if damage is None:

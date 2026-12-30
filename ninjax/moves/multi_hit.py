@@ -222,11 +222,13 @@ def _roll_self_effect(k, *, move):
     return k, random.uniform(subkey) < move.self_chance[0]
 
 
-def resolve_multi_hit(key, state: BattleState, attacker_idx, move: Move, *, hit_loop_eligible=True, scalar_stats=False):
+def resolve_multi_hit(key, state: BattleState, attacker_idx, move: Move, *, hit_loop_eligible=True,
+                      scalar_stats=False, buffered_hits=True):
     """Resolve up to ten eligible hits with a reduced state carry, then finalize once.
 
     A staged caller can suppress loop iterations for a lane whose result its
     outer route discards. That outer route owns the skipped key and state.
+    A staged route that already owns the writer may disable the default hit block.
     """
     ability = state.ability[attacker_idx, 0]
     item = state.active_field('item', attacker_idx)[0]
@@ -263,18 +265,29 @@ def resolve_multi_hit(key, state: BattleState, attacker_idx, move: Move, *, hit_
         operand = (initial_key, initial_state, key, state, hits)
         key, state, hits = jax.lax.cond(state.events.overflow,
                                         partial(_replay_hit_loop, **loop_options), _commit_hit_loop, operand)
+    elif buffered_hits:
+        # The whole destination is a conservative capacity for the live
+        # hit sequence. Later rows can only affect sticky overflow, so the
+        # default path keeps history outside the loop without a replay graph.
+        history = state.events
+        state = state.replace(events=empty_pending(history.data.shape[0]))
+        key, state, hits = _run_hit_loop(key, state, **loop_options)
+        state = state.replace(events=commit_pending(history, state.events))
     else:
         key, state, hits = _run_hit_loop(key, state, **loop_options)
     # Only this move's contiguous successful prefix counts toward recoil.
     damage = state.hit_results[:].damage
     hp_lost = jnp.sum(jnp.where(jnp.arange(damage.size) < hits, damage, 0), dtype=jnp.int32)
     # Scale Shot (Showdown move ID 799) lowers Defense and raises Speed after hitting.
+    history = state.events
+    state = state.replace(events=empty_pending(2))
     state = jax.lax.cond(
         (move.identifier[0] == 799) & (hits > 0) & (state.active_field('current_hp', attacker_idx)[0] > 0),
         partial(_scale_shot_boosts, attacker_idx=attacker_idx),
         _identity,
         state,
     )
+    state = state.replace(events=commit_pending(history, state.events))
     # One roll gates the whole self-boost vector, allowing future omniboost
     # moves. Guaranteed changes consume no additional random key.
     key, self_effect = jax.lax.cond(

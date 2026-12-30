@@ -26,6 +26,7 @@ def decision(inputs, enabled):
                             (multi_hit, '_PENDING_HITS')):
             stack.enter_context(patch.object(module, key, enabled))
         for module, key in ((staged, 'EVENT_ROLLBACK'), (pending, 'CONTACT'),
+                            (residuals, '_PENDING_HP_GROUPS'),
                             (ability_effects, '_CONTACT_GROUPED')):
             stack.enter_context(patch.object(module, key, False))
         data = staged.prepare(staged.validate(inputs, env=Battle()))
@@ -73,13 +74,21 @@ def main():
         for (path, x), y in zip(paths, jax.tree.leaves(candidate), strict=True):
             field = jax.tree_util.keystr(path)
             np.testing.assert_array_equal(array(x), array(y), err_msg=field)
-            if field in archive and not np.allclose(array(x), archive[field][lane], rtol=1e-5, atol=1e-6):
+            archived = field.replace('[0].transition_events.', '[0].battle.events.')
+            key = field if field in archive else archived
+            if key in archive and not np.allclose(array(x), archive[key][lane], rtol=1e-5, atol=1e-6):
                 differences.append(field)
-        events = candidate[0].battle.events
-        for field in events.__dataclass_fields__:
-            value = getattr(events, field)
-            expected = archive['[0].battle.events.' + field][lane]
-            if field == 'hp_fraction_change':
+        events = candidate[0].event_history
+        for path, value in jax.tree_util.tree_flatten_with_path(events)[0]:
+            suffix = jax.tree_util.keystr(path)
+            current = '[0].transition_events' + suffix
+            old = '[0].battle.events' + suffix
+            key = current if current in archive else old
+            if key not in archive:
+                # Older archives do not include the derived MOVE index.
+                continue
+            expected = archive[key][lane]
+            if suffix == '.hp_fraction_change':
                 np.testing.assert_allclose(value, expected, rtol=1e-5, atol=1e-6)
             else:
                 np.testing.assert_array_equal(value, expected)

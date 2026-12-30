@@ -36,7 +36,7 @@ from ninjax.side.trapping import voluntary_switch_blocked
 
 def _select_preview_leads(current, *, selection, self):
     """Start a selected battle with a fresh transition event buffer."""
-    current = current.replace(battle=current.battle.replace(events=EventBuffer.empty()))
+    current = current.with_transition_events(EventBuffer.empty())
     indices = jnp.argmax(selection, axis=1).astype(jnp.int32)
     battle = current.battle.replace(active_index=indices[:, None], roster=selection)
     revealed = jnp.zeros((2, 6), bool).at[jnp.arange(2), indices].set(True)
@@ -64,7 +64,7 @@ def _step_encoded_actions(*, self, state, action):
 
 def _advance_accepted_actions(current, chosen, *, self):
     """Clear previous transition events only when an action is accepted."""
-    current = current.replace(battle=current.battle.replace(events=EventBuffer.empty()))
+    current = current.with_transition_events(EventBuffer.empty())
     return self._advance(current, chosen)
 
 
@@ -193,8 +193,8 @@ class Battle(Environment):
         """Initialize caller-provided teams and battle rules before entry abilities."""
         if self.teams is None:
             raise ValueError("Battle requires caller-provided teams for reset")
-        battle = BattleState(team=self.teams, sleep_clause=jnp.asarray(self.params.sleep_clause, dtype=bool))
-        state = EpisodeState(key=key, battle=battle, turn=jnp.int32(0),
+        battle = BattleState(team=self.teams, sleep_clause=jnp.asarray(self.params.sleep_clause, dtype=bool), events=None)
+        state = EpisodeState(key=key, battle=battle, turn=jnp.int32(0), transition_events=EventBuffer.empty(),
                              phase=jnp.int32(Phase.TURN), acting_player_mask=jnp.ones(2, bool),
                              pending_actions=BattleAction.from_legacy(jnp.full((2,), 14, jnp.int32)),
                              queued_actor_slot=jnp.zeros((2,), jnp.int32),
@@ -215,7 +215,7 @@ class Battle(Environment):
         """Resolve initial abilities in speed order, including team preview starts."""
 
 
-        battle = state.battle
+        battle = state.battle_with_writer()
         for player in (0, 1):
             battle = switch_party_order(battle, player, battle.active_index[player, 0])
             battle = start_illusion(battle, player)
@@ -224,10 +224,13 @@ class Battle(Environment):
         first, second = action_order(state.key, battle, jnp.zeros(2, jnp.int32))
         battle = swap_is_alive(battle, first)
         battle = swap_is_alive(battle, second)
-        return state.replace(battle=refresh_paradox(battle), revealed=revealed)
+        return state.store_battle(refresh_paradox(battle)).replace(revealed=revealed)
 
     def step(self, state: EpisodeState, action: chex.Array | BattleAction) -> tuple[EpisodeState, TimeStep[Observation]]:
         """Validate indexed actions and advance the symmetric battle scheduler."""
+        state = state.separate_history()
+        if state.transition_events.announcements is None:
+            state = state.with_transition_events(state.transition_events.with_move_announcements())
         if isinstance(action, BattleAction):
             selection = action.selection.astype(bool)
             selecting = state.phase == Phase.TEAM_SELECTION

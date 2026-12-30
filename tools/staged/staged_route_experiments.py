@@ -11,6 +11,7 @@ import jax.numpy as jnp
 
 from ninjax.moves import routing
 from tools import benchmark_staged_step as staged
+from tools.staged import staged_pending_events
 
 
 def _selected_inputs(data):
@@ -70,6 +71,33 @@ def _skip_compact(data):
     return data[0], data[1]
 
 
+def _run_masked_route(data, enabled, *, kind, scalar_stats=False):
+    """Run the selected callback only for the supplied lanes."""
+    key, state, player, move, stat, boost = data[:6]
+    return jax.vmap(partial(_lane, kind=kind, scalar_stats=scalar_stats))(
+        key, state, player, move, stat, boost, enabled)
+
+
+def _gather_masked_status(data, enabled, *, capacity):
+    """Gather selected local writers and restore only valid compacted lanes."""
+    count = jnp.sum(enabled, dtype=jnp.int32)
+    width = enabled.shape[0]
+    indices = jnp.nonzero(enabled, size=capacity, fill_value=0)[0]
+    gathered = jax.tree.map(lambda x: x[indices], data)
+    live = jnp.arange(capacity) < count
+    key, state = _run_masked_route(gathered, live, kind='status')
+    scatter_indices = jnp.where(live, indices, width)
+    return jax.tree.map(lambda original, updated: original.at[scatter_indices].set(updated, mode='drop'),
+                        data[:2], (key, state))
+
+
+def _execute_masked_status(data, enabled, *, capacity):
+    """Execute selected lanes with a full-width fallback when the bucket fills."""
+    count = jnp.sum(enabled, dtype=jnp.int32)
+    return lax.cond(count > capacity, partial(_run_masked_route, kind='status'),
+                    partial(_gather_masked_status, capacity=capacity), data, enabled)
+
+
 def _gather_status(data, *, capacity):
     """Gather eligible lanes and scatter valid results back to their original positions."""
     _, _, _, _, _, _, delayed, effects, ready, branch, forced = data
@@ -88,6 +116,9 @@ def compact_status(data, *, capacity):
     """Use a fixed-size compact batch with exact full-width overflow fallback."""
     _, _, _, _, _, _, delayed, effects, ready, branch, forced = data
     selected = _eligible('status', delayed, effects, ready, branch, forced)
+    if staged_pending_events.ENABLED:
+        return staged_pending_events.run_pending_route(
+            data, selected, execute=partial(_execute_masked_status, capacity=capacity))
     count = jnp.sum(selected, dtype=jnp.int32)
     return lax.cond(count > capacity,
                     partial(_run_compact, kind='status'),
@@ -99,10 +130,23 @@ def _gated_compact(*values, input_tree, kind, scalar_stats=False, status_capacit
     data = jax.tree.unflatten(input_tree, values)
     _, _, _, _, _, _, delayed, effects, ready, branch, forced = data
     selected = _eligible(kind, delayed, effects, ready, branch, forced)
-    callback = (partial(compact_status, capacity=status_capacity) if status_capacity
-                else partial(_run_compact, kind=kind, scalar_stats=scalar_stats))
-    result = lax.cond(jnp.any(selected), callback, _skip_compact, data)
+    if status_capacity:
+        callback = partial(compact_status, capacity=status_capacity)
+    elif staged_pending_events.ENABLED:
+        callback = partial(_pending_full_route, selected=selected, kind=kind, scalar_stats=scalar_stats)
+    else:
+        callback = partial(_run_compact, kind=kind, scalar_stats=scalar_stats)
+    if staged_pending_events.ENABLED:
+        result = callback(data)
+    else:
+        result = lax.cond(jnp.any(selected), callback, _skip_compact, data)
     return tuple(jax.tree.leaves(result))
+
+
+def _pending_full_route(data, *, selected, kind, scalar_stats):
+    """Run full-width damage or status with a bounded writer and replay."""
+    return staged_pending_events.run_pending_route(
+        data, selected, execute=partial(_run_masked_route, kind=kind, scalar_stats=scalar_stats))
 
 
 def _execute_full(executable, *values):

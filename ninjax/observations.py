@@ -142,7 +142,7 @@ def _event_view(events, player):
 
 def observe(env, state):
     """Project transition rows separately from the history-free decision state."""
-    transitions = jax.vmap(_event_view, in_axes=(None, 0))(state.battle.events, jnp.arange(2))
+    transitions = jax.vmap(_event_view, in_axes=(None, 0))(state.event_history, jnp.arange(2))
     return Observation(*_observe_core(env, state.core()), transitions)
 
 

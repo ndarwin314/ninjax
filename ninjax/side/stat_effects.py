@@ -9,6 +9,7 @@ from ninjax.enums.abilities import AbilityEnum as A, AbilityEnum
 from ninjax.enums.pokemon import StatEnum
 from ninjax.knowledge import remember_ability
 from ninjax.records.events import Cause, EventKind, emit
+from ninjax.records.pending import commit_pending, empty_pending
 from ninjax.side.queries import flower_veil_protects
 from ninjax.side.state import BattleState
 from ninjax.side.updates import add_boosts, boost_delta, remember_stat_drop, remember_stat_raise, set_boosts, write_normal_boosts
@@ -122,11 +123,18 @@ def stat_changes(state, player, indices, amounts, opposing=False, *, target_abil
     amounts = jnp.asarray(amounts, jnp.int32)
     ability = state.ability[player, 0] if target_ability is None else target_ability
     source = state.event_context.source if source is None else jnp.asarray(source, jnp.int32)
-    return jax.lax.scan(_apply_stat_change, (state, player, opposing, ability, source), (indices, amounts))[0][0]
+    history = state.events
+    # Each entry can reveal Mirror Armor, change one stage, and trigger an
+    # opposing-drop boost. A self change only writes the changed stage.
+    rows_per_change = 1 if opposing is False else 3
+    capacity = max(1, min(history.data.shape[0], rows_per_change * indices.shape[0]))
+    state = state.replace(events=empty_pending(capacity))
+    apply = partial(_apply_stat_change, player=player, opposing=opposing, ability=ability, source=source)
+    state, _ = jax.lax.scan(apply, state, (indices, amounts))
+    return state.replace(events=commit_pending(history, state.events))
 
 
-def _apply_stat_change(carry, change):
-    """Consume one index/stage pair while retaining the player and source."""
-    state, player, opposing, ability, source = carry
+def _apply_stat_change(state, change, *, player, opposing, ability, source):
+    """Apply one padded entry in order using the preceding stage values."""
     state = stages(state, player, change[0], change[1], opposing, target_ability=ability, source=source)
-    return (state, player, opposing, ability, source), None
+    return state, None

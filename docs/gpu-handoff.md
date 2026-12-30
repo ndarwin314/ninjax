@@ -2,6 +2,8 @@
 
 ## Resume here
 
+For the architecture migration, start with the [event-history refactor handoff](event-refactor-handoff.md).
+
 The latest local work is the [Phase 6H copy and selection audit](experiments/phase-six-h.md).
 Use the [event-history guide](event-history.md) to choose an optimization
 and its [source index](event-history-sites.md) to find the affected branches.

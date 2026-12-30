@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 
 from ninjax.enums.abilities import AbilityEnum
+from ninjax.records.events import EventKind, emit, gate_events
 from ninjax.side.stat_effects import stat_changes
 from ninjax.side.updates import update_active_fields
 from tools import benchmark_optimized_step as optimized
@@ -82,3 +83,65 @@ def test_default_status_adapter(monkeypatch, eligible):
         np.testing.assert_array_equal(original, actual)
     np.testing.assert_array_equal(keys, values + 100 * mask)
     np.testing.assert_array_equal(state["value"], values * 2 + 10 * mask)
+
+
+def _event_route_lane(key, state, player, move, stat, boost, selected, *, kind, scalar_stats=False):
+    """Emit a controlled prefix and, when requested, an apparent switch destination."""
+    del move, scalar_stats
+
+    def write(index, current):
+        """Generate the selected lane's event prefix."""
+        return emit(current, EventKind.HP, target=player, detail=index,
+                    enabled=selected & (index < stat))
+
+    state = jax.lax.fori_loop(0, 18, write, state)
+    state = emit(state, EventKind.SWITCH, target=player, before=0, after=1,
+                 apparent_after=jnp.int32(3), enabled=selected & (boost != 0))
+    return key + selected.astype(key.dtype), state
+
+
+@pytest.mark.parametrize(('kind', 'capacity'), [('status', 0), ('status', 2), ('status', 5), ('damage', 0)])
+def test_pending_routes_preserve_history_and_replay(neutral_type, monkeypatch, kind, capacity):
+    """Compare direct commits, replay, compact fallback, gates and padding."""
+    _, state = neutral_type
+    width = 5
+    states = jax.tree.map(lambda x: jnp.stack([x] * width), state)
+    events = states.events
+    history_capacity = events.data.shape[1]
+    events = events.replace(data=jnp.full_like(events.data, -9),
+                            hp_fraction_change=jnp.full_like(events.hp_fraction_change, -.25),
+                            apparent_slot=jnp.full_like(events.apparent_slot, -4),
+                            apparent_switch_to=jnp.full_like(events.apparent_switch_to, -5),
+                            count=jnp.array([0, history_capacity - 1, history_capacity, 4, history_capacity - 1]),
+                            overflow=jnp.array([False, False, True, False, False]))
+    states = jax.vmap(gate_events)(states.replace(events=events),
+                                   jnp.array([True, True, False, True, True]))
+    values = jnp.arange(width, dtype=jnp.int32)
+    selected = jnp.array([True, False, True, True, True])
+    branch = jnp.full(width, 1 if kind == 'status' else 0, dtype=jnp.int32)
+    data = (values, states, jnp.array([0, 1, 1, 1, 0]), values,
+            jnp.array([18, 2, 2, 2, 18]), jnp.array([0, 0, 0, 1, 0]),
+            jnp.zeros(width, bool), selected, jnp.ones(width, bool), branch, jnp.zeros(width, bool))
+    monkeypatch.setattr(candidate.routes, '_lane', _event_route_lane)
+
+    def run():
+        """Run the selected route boundary using the current static flag."""
+        if capacity:
+            return jax.jit(partial(candidate.routes.compact_status, capacity=capacity))(data)
+        leaves, tree = jax.tree.flatten(data)
+        result = jax.jit(partial(candidate.routes._gated_compact, input_tree=tree,
+                                 kind=kind))(*leaves)
+        return jax.tree.unflatten(jax.tree.structure(data[:2]), result)
+
+    monkeypatch.setattr(candidate.routes.staged_pending_events, 'ENABLED', False)
+    expected = run()
+    monkeypatch.setattr(candidate.routes.staged_pending_events, 'ENABLED', True)
+    actual = run()
+    for lhs, rhs in zip(jax.tree.leaves(actual), jax.tree.leaves(expected), strict=True):
+        np.testing.assert_array_equal(lhs, rhs)
+    assert actual[1].events.count[0] == 18
+    assert actual[1].events.apparent_switch_to[3, 6] == 3
+    assert actual[1].events.count[2] == history_capacity
+    assert actual[1].events.count[4] == history_capacity
+    assert actual[1].events.overflow[4]
+    assert actual[1].events.apparent_switch_to[4, -1] == -5

@@ -11,7 +11,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from ninjax.battle.environment import Battle
-from ninjax.records.events import CAPACITY, PACKED_EVENTS
+from ninjax.records.events import CAPACITY, PACKED_EVENTS, resize_move_announcements
 
 
 def _resize_events(events, capacity):
@@ -24,13 +24,14 @@ def _resize_events(events, capacity):
         if size < capacity:
             value = np.pad(value, [(0, capacity - size)] + [(0, 0)] * (value.ndim - 1))
         updates[name] = value[:capacity]
-    return events.replace(**updates, count=np.minimum(events.count, capacity),
+    summary = resize_move_announcements(getattr(events, 'announcements', None), capacity)
+    return events.replace(**updates, announcements=summary, count=np.minimum(events.count, capacity),
                           overflow=np.asarray(events.overflow) | (events.count > capacity))
 
 
 def _prefix(state, timestep):
     """Project full events onto the primary buffer, retaining overflow markers."""
-    state = state.replace(battle=state.battle.replace(events=_resize_events(state.battle.events, CAPACITY)))
+    state = state.with_transition_events(_resize_events(state.event_history, CAPACITY))
     transitions = timestep.observation.transitions
     fields = {}
     for name in transitions.__dataclass_fields__:
@@ -51,11 +52,11 @@ def _worker(input_path, output_path):
     results = []
     with jax.disable_jit():
         for state, action in inputs:
-            state = state.replace(battle=state.battle.replace(events=_resize_events(state.battle.events, 128)))
+            state = state.with_transition_events(_resize_events(state.event_history, 128))
             state, action = jax.device_put((state, action), jax.devices("cpu")[0])
             state, action = jax.tree.map(jnp.asarray, (state, action))
             result = Battle().step(state, action)
-            if bool(result[0].battle.events.overflow):
+            if bool(result[0].event_history.overflow):
                 raise RuntimeError('128-slot fallback overflowed')
             if bool(result[1].extras['invalid_action']):
                 raise RuntimeError('Fallback rejected an action accepted by the primary step')
@@ -108,7 +109,7 @@ def recover(state, action, after, timestep, indices, sidecar_path):
 
 
     after, timestep = _merge((after, timestep), replacement, jnp.asarray(indices))
-    counts = np.asarray([int(result[0].battle.events.count) for result in results], np.int32)
+    counts = np.asarray([int(result[0].event_history.count) for result in results], np.int32)
     return after, timestep, counts
 
 

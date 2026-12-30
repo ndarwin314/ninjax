@@ -6,6 +6,7 @@ import jax.lax
 import jax.numpy as jnp
 from flax import struct
 
+from ninjax.records.events import EventBuffer
 from ninjax.side.state import BattleState
 
 
@@ -124,6 +125,37 @@ class EpisodeState(struct.PyTreeNode):
     revealed: jax.Array
     revealed_moves: jax.Array
 
+    # Decision states own the accepted transition separately from mechanic state.
+    transition_events: EventBuffer | None = None
+
+    @property
+    def event_history(self):
+        """Read the outer transition writer, or an attached legacy writer."""
+        return self.transition_events if self.battle.events is None else self.battle.events
+
+    def with_transition_events(self, events):
+        """Store accepted history beside the battle core."""
+        return self.replace(battle=self.battle.core(), transition_events=events)
+
+    def separate_history(self):
+        """Normalize an episode from a legacy writer-bearing representation."""
+        if self.battle.events is None:
+            return self
+        return self.with_transition_events(self.battle.events)
+
+    def battle_with_writer(self):
+        """Attach the current writer for a mechanic callback that can emit."""
+        if self.battle.events is not None or self.transition_events is None:
+            return self.battle
+        return self.battle.replace(events=self.transition_events)
+
+    def store_battle(self, battle):
+        """Recover the outer writer after a mechanic callback returns."""
+        episode = self.replace(battle=battle)
+        return episode.separate_history() if self.transition_events is not None else episode
+
     def core(self):
-        """Drop transition rows from a decision snapshot, preserving the PRNG key."""
-        return self if self.battle.events is None else self.replace(battle=self.battle.core())
+        """Drop both writer representations from a decision snapshot."""
+        if self.battle.events is None and self.transition_events is None:
+            return self
+        return self.with_transition_events(None)

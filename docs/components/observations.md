@@ -110,24 +110,29 @@ compiled append operations small; observers receive the unpacked named fields.
 
 ### Internal event ownership
 
-Public episodes retain their complete transition log. `BattleState.core()`
-returns the same immutable record with `events=None`, so its PyTree contains
-no historical arrays. `EpisodeState.core()` also keeps the episode key.
-Attribution context, damage history, hit results and visibility knowledge
-are mechanic state and remain present. Pass a core only to code that
-neither emits nor reads events. Reattach the live writer before emission.
+Public episodes retain their complete transition log in
+`EpisodeState.transition_events`, accessible as `state.event_history`.
+`state.battle` has no accumulated writer. `EpisodeState.core()` drops the
+outer history as well and retains the episode key. Attribution context,
+damage history, hit results and visibility knowledge remain mechanic state.
+
+Scalar scheduler phases use local writers and return their accepted rows
+to the outer transition. Use `state.battle_with_writer()` and
+`state.store_battle(...)` around standalone emitting mechanic helpers.
 Decision masks use the core. Observation projects each player's events from
 the committed log separately from building the current-state view.
 
 Queue preparation saves the post-transformation core and the scalar count
 before Dancer or action writes. Completion compares old and new core fields
-and checks new move announcements from that count in the live log, including
-when Leppa restores PP. Called-move slot and context restoration run on core
+and checks stored move announcements after that cursor, including when
+Leppa restores PP. Local action rows are rebased and checked against the
+destination capacity before the announcement lookup. Called-move slot and context restoration run on core
 state with the writer restored for the intervening Leppa check.
 
 The staged runner saves a core-only fallback when preparing an actor.
-Inactive lanes suppress Tera and Dancer writes during setup. Retirement
-reattaches their unchanged live history. The staged runner also omits
+Inactive lanes suppress Tera and Dancer writes during setup. Staged
+mechanic executables carry a transient writer between setup and retirement.
+Retirement stores the resulting history on the episode. The staged runner also omits
 history from attempt, use, dispatch, effects,
 accuracy and hit snapshots. A speculative writer carries the cumulative
 acceptance predicate for its current region. Rejected rows leave payload,
@@ -141,10 +146,12 @@ row for shield checks, two per install and eight per start hook. Both
 installs precede either start for Wandering Spirit. Pending blocks use
 the original storage layout with a local static capacity.
 A producer captures the apparent slot and event context at emission. Commit
-ordered prefixes before a reader, faint checkpoint or dependent phase. The
-pending commit API is for non-switch events and deliberately preserves the
-destination's apparent switch slots. Switch writers use the normal gated
-single-row API. Changes to an ability start or indirect HP callback must
+ordered prefixes before a reader that depends on the accepted queue. A
+faint checkpoint can run within a local writer when all dependent phases see
+the updated mechanic state. The
+pending commit API preserves the destination's apparent switch slots
+unless its caller enables switch support. A switch-aware commit writes
+that column only for accepted SWITCH rows. Changes to an ability start or indirect HP callback must
 recheck the corresponding local row budget.
 
 Each residual HP holder now emits into eight local rows. Leech Seed can

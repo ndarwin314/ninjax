@@ -115,6 +115,50 @@ def unpack_data(data):
 
 
 @struct.dataclass
+class MoveAnnouncements:
+    """Sparse MOVE index. Positions encode event row, source and actual slot."""
+
+    ids: jax.Array
+    positions: jax.Array
+    count: jax.Array
+
+    @classmethod
+    def empty(cls, capacity):
+        """Initialize one index slot per possible stored announcement."""
+        zeros = jnp.zeros(capacity, jnp.int32)
+        return cls(zeros, zeros, jnp.int32(0))
+
+    def append(self, detail, position, enabled):
+        """Append a stored announcement; skip rows without a public move."""
+        index = jnp.where(enabled, self.count, self.ids.shape[0])
+        return self.replace(ids=self.ids.at[index].set(detail, mode='drop'),
+                            positions=self.positions.at[index].set(position, mode='drop'),
+                            count=self.count + enabled.astype(jnp.int32))
+
+
+def resize_move_announcements(summary, capacity):
+    """Resize a scalar or batched host index to match projected event rows."""
+    if summary is None:
+        return None
+    positions = np.asarray(summary.positions)
+    ids = np.asarray(summary.ids)
+    size = positions.shape[-1]
+    retained = (np.arange(size) < np.asarray(summary.count)[..., None]) & ((positions >> 4) < capacity)
+    padding = ((0, 0),) * (positions.ndim - 1) + ((0, max(0, capacity - size)),)
+    return MoveAnnouncements(
+        np.pad(np.where(retained, ids, 0), padding)[..., :capacity],
+        np.pad(np.where(retained, positions, 0), padding)[..., :capacity],
+        np.sum(retained, axis=-1, dtype=np.int32))
+
+
+def _same_announcement(index, found, *, summary, cursor, identity, ids):
+    """Check one sparse entry against the actor and requested move IDs."""
+    position = summary.positions[index]
+    matches = ((position >> 4) >= cursor) & ((position & 15) == identity)
+    return found | (matches & (summary.ids[index] == ids))
+
+
+@struct.dataclass
 class EventBuffer:
     """Compact ordered event rows with a fixed capacity and overflow tracking."""
     data: jax.Array
@@ -124,13 +168,37 @@ class EventBuffer:
     # Opponent-visible identity at the instant each event was emitted.
     apparent_slot: jax.Array
     apparent_switch_to: jax.Array
+    announcements: MoveAnnouncements | None = struct.field(default=None, kw_only=True)
 
     @classmethod
     def empty(cls):
         """Empty."""
         return cls(jnp.zeros((CAPACITY, STORAGE_COLUMNS), jnp.int32),
                    jnp.zeros(CAPACITY, jnp.float32), jnp.int32(0), jnp.bool_(False),
-                   jnp.zeros(CAPACITY, jnp.int32), jnp.zeros(CAPACITY, jnp.int32))
+                   jnp.zeros(CAPACITY, jnp.int32), jnp.zeros(CAPACITY, jnp.int32),
+                   announcements=MoveAnnouncements.empty(CAPACITY))
+
+    def with_move_announcements(self):
+        """Index a legacy scalar buffer when entering the public step."""
+        if self.announcements is not None:
+            return self
+        capacity = self.data.shape[0]
+        rows = jnp.arange(capacity, dtype=jnp.int32)
+        source, slot = self.source, self.slot
+        eligible = (self.valid & (rows < self.count) & (self.kind == EventKind.MOVE) &
+                    (source >= 0) & (source < 2) & (slot >= 0) & (slot < 6))
+        indices = jnp.nonzero(eligible, size=capacity, fill_value=0)[0].astype(jnp.int32)
+        count = jnp.count_nonzero(eligible).astype(jnp.int32)
+        valid = rows < count
+        positions = (indices << 4) | (source[indices] << 3) | slot[indices]
+        return self.replace(announcements=MoveAnnouncements(
+            jnp.where(valid, self.detail[indices], 0), jnp.where(valid, positions, 0), count))
+
+    def announced_moves(self, cursor, source, slot, ids):
+        """Match stored announcements without traversing HP and condition rows."""
+        summary = self.with_move_announcements().announcements
+        step = partial(_same_announcement, summary=summary, cursor=cursor, identity=source * 8 + slot, ids=ids)
+        return jax.lax.fori_loop(0, summary.count, step, jnp.zeros_like(ids, dtype=bool))
 
     def unpack(self):
         """Unpack."""
@@ -201,7 +269,7 @@ class GatedEvents(EventBuffer):
     def history(self):
         """Return the public history without the speculative write predicate."""
         return EventBuffer(self.data, self.hp_fraction_change, self.count, self.overflow,
-                           self.apparent_slot, self.apparent_switch_to)
+                           self.apparent_slot, self.apparent_switch_to, announcements=self.announcements)
 
 
 def gate_events(state, enabled):
@@ -209,7 +277,7 @@ def gate_events(state, enabled):
     e = state.events
     return state.replace(events=GatedEvents(e.data, e.hp_fraction_change, e.count, e.overflow,
                                             e.apparent_slot, e.apparent_switch_to,
-                                            jnp.asarray(enabled, bool).reshape(())))
+                                            jnp.asarray(enabled, bool).reshape(()), announcements=e.announcements))
 
 
 def emit(state, kind, target=-1, detail=0, before=0, after=0,
@@ -223,7 +291,7 @@ def emit(state, kind, target=-1, detail=0, before=0, after=0,
 
 
 def _append_event(e, active_index, source, cause, move, kind, target, detail, before, after,
-                  hp_change, hp_fraction_change, enabled, illusion_slot, apparent_after=None):
+                  hp_change, hp_fraction_change, enabled, illusion_slot, apparent_after=None, *, track_moves=True):
     """Append one event using the buffer and the fields recorded in its rows."""
     if not RECORD_EVENTS:
         return e
@@ -233,9 +301,22 @@ def _append_event(e, active_index, source, cause, move, kind, target, detail, be
     room = e.count < e.data.shape[0]
     target = jnp.asarray(target, jnp.int32).reshape(())
     slot, apparent = _event_slots(active_index, illusion_slot, target)
-    row = _event_data(kind, source, target, slot, detail, cause, move, before, after, hp_change)
-    index = jnp.where(enabled & room, e.count, e.data.shape[0])
-    e = e.replace(data=e.data.at[index].set(row.reshape(STORAGE_COLUMNS), mode='drop'),
+    row = _event_data(kind, source, target, slot, detail, cause, move, before, after, hp_change).reshape(STORAGE_COLUMNS)
+    stored = enabled & room
+    index = jnp.where(stored, e.count, e.data.shape[0])
+    if track_moves and e.announcements is not None and (not isinstance(kind, int) or kind == EventKind.MOVE):
+        if PACKED_EVENTS:
+            recorded_kind = _metadata_field(row[0], 'kind')
+            actor = _metadata_field(row[0], 'source')
+            actual = _metadata_field(row[0], 'slot')
+            recorded_id = row[1]
+        else:
+            recorded_kind, actor, actual, recorded_id = row[1], row[2], row[4], row[5]
+        position = (e.count << 4) | (actor << 3) | actual
+        keep = (stored & (recorded_kind == EventKind.MOVE) &
+                (actor >= 0) & (actor < 2) & (actual >= 0) & (actual < 6))
+        e = e.replace(announcements=e.announcements.append(recorded_id, position, keep))
+    e = e.replace(data=e.data.at[index].set(row, mode='drop'),
                   hp_fraction_change=e.hp_fraction_change.at[index].set(jnp.asarray(hp_fraction_change, jnp.float32).reshape(()), mode='drop'),
                   count=e.count + (enabled & room).astype(jnp.int32),
                   apparent_slot=e.apparent_slot.at[index].set(apparent, mode='drop'))
@@ -339,4 +420,4 @@ def _record_condition(events, row, *, active_index, illusion_slot, source, cause
     """Append a changed condition without carrying the battle through the scan."""
     kind, target, detail, a, b = row
     return _append_event(events, active_index, source, cause, move, kind, target, detail,
-                         a, b, 0, 0., a != b, illusion_slot), None
+                         a, b, 0, 0., a != b, illusion_slot, track_moves=False), None

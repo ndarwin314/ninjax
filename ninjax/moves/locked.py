@@ -8,6 +8,7 @@ from jax import random
 from ninjax.enums.moves import LockedMoveKind
 from ninjax.enums.pokemon import Status
 from ninjax.records.hits import HitOutcome
+from ninjax.records.pending import commit_pending, empty_pending
 from ninjax.side.status_effects import apply_confusion
 
 
@@ -84,11 +85,15 @@ def _advance_lock(key, state, *, player, hit):
     state = state.replace(volatile_status=v.replace(
         continuation=v.continuation.replace(locked=lock)))
     finish = complete & alive & ~sleeping & (kind == LockedMoveKind.RAMPAGE)
+    history = state.events
+    # The confusion row can be followed by Lum consumption, two cures and
+    # Cheek Pouch healing.
+    state = state.replace(events=empty_pending(5))
     key, state = jax.lax.cond(finish, partial(_finish_rampage, player=player),
                               _keep_key_state, key, state)
-    state = jax.lax.cond((complete | cancel) & ~finish,
-                         partial(clear_lock, player=player), _identity, state)
-    return key, state
+    core = jax.lax.cond((complete | cancel) & ~finish,
+                        partial(clear_lock, player=player), _identity, state.core())
+    return key, core.replace(events=commit_pending(history, state.events))
 
 
 def interrupt_lock(key, state, player):

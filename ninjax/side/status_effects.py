@@ -12,6 +12,7 @@ from ninjax.enums.field import TerrainEnum
 from ninjax.enums.pokemon import Status
 from ninjax.knowledge import remember_ability
 from ninjax.records.events import Cause, EventKind, emit
+from ninjax.records.pending import commit_pending, empty_pending
 from ninjax.side.item_effects import status_berry
 from ninjax.side.queries import flower_veil_protects
 from ninjax.side.state import BattleState
@@ -219,8 +220,13 @@ def _after_status(key, state, *, recipient, source, status, target_ability, sync
     reply = jnp.where(synchronize, 1, 0)
     confuse = jnp.where(puppeteer, 2, 0)
     order = jnp.where(sync_first, jnp.array([reply, confuse]), jnp.array([confuse, reply]))
-    return jax.lax.fori_loop(0, 2, partial(_status_reaction_step, order=order,
+    history = state.events
+    # Synchronize can emit two reveals, one status row and four berry rows.
+    # Poison Puppeteer can add a confusion row and one ability reveal.
+    state = state.replace(events=empty_pending(9))
+    key, state = jax.lax.fori_loop(0, 2, partial(_status_reaction_step, order=order,
         recipient=recipient, source=source, status=status, target_ability=target_ability), (key, state))
+    return key, state.replace(events=commit_pending(history, state.events))
 
 
 def set_status(key: chex.PRNGKey, state: BattleState, side_idx, status: Status, activate_items=True,

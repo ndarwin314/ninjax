@@ -125,13 +125,13 @@ def test_full_width_payload_check():
     pool = worker.Pool(None)
     events = worker.staged.EventBuffer.empty()
     batched = jax.tree.map(lambda x: jnp.stack([x, x]), events)
-    state = SimpleNamespace(battle=SimpleNamespace(events=batched), key=jax.random.split(jax.random.key(4)))
+    state = SimpleNamespace(event_history=batched, key=jax.random.split(jax.random.key(4)))
     timestep = SimpleNamespace(observation=SimpleNamespace(transitions=batched))
     output = (state, timestep, jnp.ones(2, dtype=jnp.int32))
     pool.check(output)
     pool.variant = 'full'
     pool.check(output)
     assert pool.checks['full']['lanes'] == 2
-    state.battle.events = batched.replace(data=batched.data.at[1, 0, 0].set(1))
+    state.event_history = batched.replace(data=batched.data.at[1, 0, 0].set(1))
     with pytest.raises(AssertionError, match='warmup'):
         pool.check(output)

@@ -37,7 +37,7 @@ def fixture():
     action = BattleAction.from_legacy(jnp.array([0, 0]))
     with jax.disable_jit():
         after, timestep = env.step(state, action)
-    if int(after.battle.events.count) != CAPACITY or not bool(after.battle.events.overflow):
+    if int(after.event_history.count) != CAPACITY or not bool(after.event_history.overflow):
         raise AssertionError('The synthetic decision did not overflow')
     return state, action, after, timestep
 
@@ -86,7 +86,7 @@ def main():
                 saved = pickle.load(stream)
             np.testing.assert_array_equal(saved['indices'], indices)
             for index, full in enumerate(saved['results']):
-                if int(full[0].battle.events.count) != 43 or bool(full[0].battle.events.overflow):
+                if int(full[0].event_history.count) != 43 or bool(full[0].event_history.overflow):
                     raise AssertionError('Fallback did not produce 43 complete events')
                 check_equal(jax.tree.map(lambda value: value[index], (after, timestep)), _prefix(*full))
         records.append(dict(affected=count, seconds=elapsed, full_counts=counts.tolist()))

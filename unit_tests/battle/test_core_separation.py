@@ -6,7 +6,8 @@ import pytest
 
 from ninjax.battle import rollback, scheduler
 from ninjax.battle.environment import Battle
-from ninjax.battle.types import BattleAction, EpisodeState, Phase
+from ninjax.battle.types import BattleAction, BattleParams, EpisodeState, Phase
+from ninjax.enums.abilities import AbilityEnum
 from ninjax.enums.items import ItemEnum
 from ninjax.moves import execution
 from ninjax.records.events import EventKind, emit, gate_events
@@ -82,19 +83,23 @@ def test_core_rollback_selects_key_and_state_but_retains_history(neutral_type, a
     _assert_leaves_equal(state.events, new_state.events)
 
 
-def test_action_snapshot_records_preaction_count(neutral_type):
+@pytest.mark.parametrize("separate", [True, False])
+def test_action_snapshot_records_preaction_count(neutral_type, separate):
     """The scheduler keeps the old event cursor without retaining historical arrays."""
     key, state = neutral_type
     state = state.replace(events=_history(state, 5, overflow=True, marker=23))
     episode = _episode(key, state)
+    if separate:
+        episode = episode.separate_history()
     snapshot, count = jax.jit(scheduler._action_snapshot)(episode)
     assert snapshot.battle.events is None
     assert int(count) == 5
     assert snapshot.battle.turn_number == episode.battle.turn_number
     np.testing.assert_array_equal(jax.random.key_data(snapshot.key), jax.random.key_data(key))
-    _assert_leaves_equal(snapshot.replace(battle=snapshot.battle.replace(events=state.events)), episode)
-    assert int(episode.battle.events.count) == 5
-    assert episode.battle.events.overflow
+    assert snapshot.transition_events is None
+    _assert_leaves_equal(snapshot.with_transition_events(state.events), episode.separate_history())
+    assert int(episode.event_history.count) == 5
+    assert episode.event_history.overflow
 
 
 def test_core_rejected_decision_preserves_history(neutral_type):
@@ -106,7 +111,8 @@ def test_core_rejected_decision_preserves_history(neutral_type):
         expected = env.observe(state)
         rejected, timestep = env.step(state, jnp.array([-1, -1]))
     assert timestep.extras["invalid_action"]
-    _assert_leaves_equal(rejected.battle.events, state.battle.events)
+    assert rejected.battle.events is None
+    _assert_leaves_equal(rejected.transition_events, state.event_history)
     _assert_leaves_equal(timestep.observation.transitions, expected.transitions)
     np.testing.assert_array_equal(jax.random.key_data(rejected.key), jax.random.key_data(key))
 
@@ -130,3 +136,78 @@ def test_called_move_cleanup_keeps_writer(neutral_type, enabled):
         assert result.events.count > state.events.count
     else:
         _assert_leaves_equal(result.events, state.events)
+
+def test_public_reset_step_and_observe_own_history_at_episode_boundary(neutral_type):
+    """Entry events, rejection and accepted switch rows share the outer writer contract."""
+    key, battle = neutral_type
+    team = battle.team.replace(ability=battle.team.ability.at[0, 0, 0].set(AbilityEnum.DROUGHT))
+    env = Battle(team)
+    with jax.disable_jit():
+        initial, first = env.reset(key)
+        assert initial.battle.events is None
+        assert initial.transition_events.count > 0
+        assert initial.transition_events.kind[0] == EventKind.ABILITY
+        _assert_leaves_equal(first.observation.transitions, env.observe(initial).transitions)
+
+        rejected, invalid = env.step(initial, jnp.array([-1, -1]))
+        assert invalid.extras["invalid_action"]
+        _assert_leaves_equal(rejected, initial)
+        _assert_leaves_equal(invalid.observation.transitions, first.observation.transitions)
+
+        after, timestep = env.step(rejected, jnp.array([9, 10]))
+        assert after.battle.events is None
+        assert not timestep.extras["invalid_action"]
+        assert after.turn == 1
+        np.testing.assert_array_equal(after.battle.active_index[:, 0], [1, 2])
+        rows = after.transition_events
+        switches = rows.valid & (rows.kind == EventKind.SWITCH)
+        assert jnp.count_nonzero(switches) == 2
+        assert rows.kind[0] == EventKind.SWITCH
+        _assert_leaves_equal(timestep.observation.transitions, env.observe(after).transitions)
+        paths, _ = jax.tree_util.tree_flatten_with_path(after)
+        assert not any(".battle.events" in jax.tree_util.keystr(path) for path, _ in paths)
+
+
+def test_team_preview_commits_entry_events_to_outer_transition(neutral_type):
+    """Starting selected leads replaces the preview transition and exposes both views."""
+    key, battle = neutral_type
+    team = battle.team.replace(ability=battle.team.ability.at[0, 1, 0].set(AbilityEnum.DRIZZLE))
+    env = Battle(team, BattleParams(team_preview=True))
+    selected = jnp.zeros((2, 6), bool).at[0, 1].set(True).at[1, 2].set(True)
+    action = BattleAction.from_legacy(jnp.array([14, 14])).replace(selection=selected)
+    with jax.disable_jit():
+        initial, _ = env.reset(key)
+        assert initial.battle.events is None
+        assert initial.transition_events.count == 0
+        after, timestep = env.step(initial, action)
+        assert after.battle.events is None
+        assert after.phase == Phase.TURN
+        assert not timestep.extras["invalid_action"]
+        assert after.transition_events.kind[0] == EventKind.ABILITY
+        _assert_leaves_equal(timestep.observation.transitions, env.observe(after).transitions)
+
+def _announce_test_move(key, battle, *, chosen, player):
+    """Emit one move and update its used-slot marker without running damage."""
+    slot = battle.active_index[player, 0]
+    move_id = battle.active_moves(player, chosen.index).identifier[0]
+    battle = battle.replace(event_context=battle.event_context.replace(source=player),
+                            used_move_ids=battle.used_move_ids.at[player, slot, chosen.index].set(move_id))
+    return key, emit(battle, EventKind.MOVE, player, detail=move_id)
+
+
+def test_outer_action_drops_move_that_cannot_fit(neutral_type, monkeypatch):
+    """The local scalar writer matches live history when an announcement saturates."""
+    key, battle = neutral_type
+    battle = equip_move(battle, 'Tackle')
+    monkeypatch.setattr(scheduler, '_dispatch_queued_action', _announce_test_move)
+    pending = BattleAction.from_legacy(jnp.array([0, 14]))
+    capacity = battle.events.data.shape[0]
+    with jax.disable_jit():
+        for remaining in (0, 1):
+            history = battle.events.replace(count=jnp.int32(capacity - remaining))
+            legacy = _episode(key, battle.replace(events=history)).replace(pending_actions=pending)
+            expected = scheduler._execute_queued_action(legacy).separate_history()
+            actual = scheduler._execute_queued_action(legacy.separate_history())
+            assert actual.battle.events is None
+            assert bool(actual.revealed_moves[0, 0, 0]) == bool(remaining)
+            _assert_leaves_equal(actual, expected)

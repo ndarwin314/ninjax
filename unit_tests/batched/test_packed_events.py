@@ -40,7 +40,7 @@ state = jax.jit(events.emit_boost_changes)(
 state = jax.jit(events.emit)(state, events.EventKind.MOVE, target=-1, detail=999)
 # Public player observations use distinct hidden-information projections.
 episode, _ = Battle(state.team).reset(jax.random.key(19))
-episode = episode.replace(battle=episode.battle.replace(events=state.events))
+episode = episode.with_transition_events(state.events)
 views = jax.jit(observe, static_argnums=0)(Battle(), episode).transitions
 result = (outputs, state.events.unpack(), state.events.apparent_slot,
           state.events.apparent_switch_to, views)

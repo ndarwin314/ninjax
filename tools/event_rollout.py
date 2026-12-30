@@ -53,7 +53,7 @@ def collect(options, bank, games, seed):
                     jax.block_until_ready(select(state, legal, tera, ids, policies, seed, step))
                 excluded_seconds += perf_counter() - compile_started
             after, timestep, accepted = run(state, action)
-            events = after.battle.events
+            events = after.event_history
             occupied, overflow, terminal, valid, encoded, transformations = jax.device_get((
                 events.count, events.overflow, after.phase == Phase.TERMINAL,
                 accepted.astype(bool), action.encode(), action.transformation))

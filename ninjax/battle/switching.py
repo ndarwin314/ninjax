@@ -19,6 +19,7 @@ from ninjax.enums.pokemon import StatEnum, Status, Type
 from ninjax.knowledge import remember_item
 from ninjax.records.events import Cause, EventKind, emit
 from ninjax.records.hits import HitOutcome, HitRecipient, record_hit
+from ninjax.records.pending import commit_pending, empty_pending
 from ninjax.side.form_effects import held_crowned_form, held_origin_form, palafin_departure, reactive_form_update, tera_shift
 from ninjax.side.hp_effects import take_damage_percent
 from ninjax.side.item_effects import cure_status, update_items
@@ -45,6 +46,11 @@ __all__ = (
     'swap_out',
     'swap_is_alive',
 )
+
+
+# Conservative sum for form changes, ability start, Transform, Trace,
+# reveal and two holders' item reactions. These paths cannot emit SWITCH.
+_SURVIVING_ENTRY_ROWS = 96
 
 
 def _identity(x):
@@ -154,7 +160,10 @@ def prepare_forced_switch(key, state, attacker, *, wind=True, damaging=False, ta
                                       (~jnp.asarray(wind) & (ability == AbilityEnum.SOUNDPROOF)))
     allowed = state.roster[target] & (state.team.current_hp[target, :, 0] > 0) & (jnp.arange(6) != state.active_index[target, 0])
     blocked = wind_rider | anchored | immune | ~jnp.any(allowed)
-    return jax.lax.cond(
+    history = state.events
+    # Only prevention emits rows: Wind Rider's boost and the ability reveal.
+    state = state.replace(events=empty_pending(2))
+    key, state, request = jax.lax.cond(
         blocked,
         partial(
             _fail_forced_switch,
@@ -171,6 +180,7 @@ def prepare_forced_switch(key, state, attacker, *, wind=True, damaging=False, ta
         key,
         state,
     )
+    return key, state.replace(events=commit_pending(history, state.events)), request
 
 
 def _commit_forced_switch(s, *, request, ignore_entry_ability):
@@ -287,12 +297,16 @@ def swap_out(
     # switch event never exposes an Illusion user's party slot to its opponent.
     # Incoming ability identity must be evaluated after departure volatiles
     # clear. In particular, a temporary outgoing ability cannot carry over.
-    incoming = clear_volatile_status(state, side_idx)
+    incoming = clear_volatile_status(state.core(), side_idx)
     incoming = incoming.replace(active_index=incoming.active_index.at[side_idx, 0].set(new_active))
     incoming = switch_party_order(incoming, side_idx, new_active)
     incoming = start_illusion(incoming, side_idx)
     state = emit(state, EventKind.SWITCH, side_idx, before=state.active_index[side_idx, 0], after=new_active,
                  apparent_after=apparent_slot(incoming, side_idx))
+    history = state.events
+    # One form change, two linked-condition removals, one status cure,
+    # up to four HP/item rows, and up to eight cleared stages.
+    state = state.replace(events=empty_pending(16))
     outgoing = state.active[side_idx]
     other_ability = state.ability[1-side_idx, 0]
     gas_ended = (state.ability[side_idx, 0] == AbilityEnum.NEUTRALIZING_GAS) & (outgoing.current_hp[0] > 0)
@@ -331,7 +345,9 @@ def swap_out(
         used_move_ids=state.used_move_ids.at[side_idx, new_active].set(0))
     state = switch_party_order(state, side_idx, new_active)
     state = start_illusion(state, side_idx)
-    state = jax.lax.cond(carry_trick, partial(pass_power_trick, player=side_idx), _identity, state)
+    state = state.replace(events=commit_pending(history, state.events))
+    core = jax.lax.cond(carry_trick, partial(pass_power_trick, player=side_idx), _identity, state.core())
+    state = core.replace(events=state.events)
     state, _ = suppress_ability(state, side_idx, carry_acid)
     state = resume_ability(state, 1-side_idx, other_ability, gas_ended)
     state = jax.lax.cond(state.entry_recovery[side_idx] != 0,
@@ -339,7 +355,10 @@ def swap_out(
 
     state = tera_shift(held_origin_form(held_crowned_form(state, side_idx), side_idx), side_idx)
 
-    # hazards
+    # Two HP updates can emit four rows each. Sticky Web can emit three,
+    # and Toxic Spikes can emit status plus four berry rows.
+    history = state.events
+    state = state.replace(events=empty_pending(16))
     active = state.combat_active[side_idx]
 
     boots = active.item == ItemEnum.HEAVY_DUTY_BOOTS
@@ -378,13 +397,16 @@ def swap_out(
     key, state = set_status(key, state, side_idx, status,
                             source=1-side_idx, target_ability=entry_ability, cause=Cause.SWITCH, move_id=390)
 
-    #check if switch in is still alive
+    state = state.replace(events=commit_pending(history, state.events))
+
+    # Only a surviving entrant receives the entry ability and item callbacks.
     active_hp = state.active.current_hp[side_idx, 0]
     is_alive = active_hp != 0
 
-    state = jax.lax.cond(is_alive, swap_is_alive, _unchanged_switch_state, state, side_idx)
-
-
+    history = state.events
+    state = state.replace(events=empty_pending(min(_SURVIVING_ENTRY_ROWS, history.data.shape[0])))
+    state = jax.lax.cond(is_alive, _apply_surviving_entry, _unchanged_switch_state, state, side_idx)
+    state = state.replace(events=commit_pending(history, state.events))
     state = update_active_fields(state, side_idx, is_alive=is_alive)
     return state
 
@@ -418,7 +440,15 @@ def _apply_entry_recovery(state, *, player):
 def swap_is_alive(
     state: BattleState,
     side_idx) -> BattleState:
-    """Apply represented weather, terrain, Intimidate and Frisk entry abilities."""
+    """Apply the entry callbacks used by initial leads and surviving switches."""
+    history = state.events
+    state = state.replace(events=empty_pending(min(_SURVIVING_ENTRY_ROWS, history.data.shape[0])))
+    state = _apply_surviving_entry(state, side_idx)
+    return state.replace(events=commit_pending(history, state.events))
+
+
+def _apply_surviving_entry(state, side_idx):
+    """Run entrant forms, abilities, item reveals and item reactions in order."""
     state = tera_shift(state, side_idx)
     active = state.combat_active
     attacker = active[side_idx]

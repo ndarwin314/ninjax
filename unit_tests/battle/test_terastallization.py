@@ -41,7 +41,7 @@ def test_tera_action_mask_and_visibility(neutral_type):
     assert not timestep.observation.decision.tera_actions[1, 0]
     assert timestep.observation.team.tera_type[0, 0, 0] == Type.FIRE
     assert timestep.observation.team.tera_type[1, 1, 0] == Type.NONE
-    revealed = state.replace(battle=terastallize(state.battle, 0))
+    revealed = state.store_battle(terastallize(state.battle_with_writer(), 0))
     obs = env.observe(revealed)
     assert obs.team.tera_type[1, 1, 0] == Type.FIRE
     assert obs.team.is_terastallized[1, 1, 0]

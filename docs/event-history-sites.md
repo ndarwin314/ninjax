@@ -8,7 +8,7 @@ the durable identifiers when edits move the lines.
 The scan covers Python functions under `ninjax` outside data, enums and team
 construction, plus the staged adapters, staged step, optimized step, Phase 6
 damage and runner, and event rollout modules. It includes experimental paths.
-The 416 function entries in 62 files are **inspection sites**. Several
+The function entries are **inspection sites**. Several
 operations can belong to one mechanism. Scalar branches, generic tree utilities,
 and tests of eligibility often have no history traffic. A caller can also
 forward a writer to a listed callee without containing any listed operation.
@@ -98,22 +98,22 @@ by the owning function in the guide rather than enumerated as tree operations.
 
 | Function | Loop | Branch | Tree | Writer | History | Boundary |
 | --- | --- | --- | --- | --- | --- |
-| [`_apply_residual_hp`](../ninjax/battle/residuals.py#L137) |  | 158 |  |  |  |  |
-| [`_apply_hp_phase_to_player`](../ninjax/battle/residuals.py#L184) |  | 197 |  |  | 195, 196, 200 | 196, 200 |
-| [`_run_two_holder_hp_phase`](../ninjax/battle/residuals.py#L204) | 207 |  |  |  |  |  |
-| [`_run_binding_and_salt_hp_phase`](../ninjax/battle/residuals.py#L210) | 212 |  |  |  |  |  |
-| [`_run_pending_hp_phase`](../ninjax/battle/residuals.py#L215) |  | 227 |  |  | 224, 225, 234 | 225, 234 |
-| [`_run_hp_phase`](../ninjax/battle/residuals.py#L237) |  | 244 |  |  |  |  |
-| [`run_hp_residuals`](../ninjax/battle/residuals.py#L251) | 255 |  |  |  |  |  |
-| [`_run_static_hp_residual_group`](../ninjax/battle/residuals.py#L275) | 284 |  |  |  |  |  |
-| [`_run_dynamic_hp_residual_group`](../ninjax/battle/residuals.py#L289) | 292 |  |  |  |  |  |
-| [`step_side_conditions`](../ninjax/battle/residuals.py#L313) |  |  | 320 |  |  |  |
-| [`step_moody`](../ninjax/battle/residuals.py#L356) | 360 |  |  |  |  |  |
-| [`_residual_orbs_apply`](../ninjax/battle/residuals.py#L373) |  | 379 |  |  |  |  |
-| [`residual_orbs`](../ninjax/battle/residuals.py#L391) | 395 |  |  |  |  |  |
-| [`leftovers`](../ninjax/battle/residuals.py#L398) | 402 |  |  |  |  |  |
-| [`_residual_abilities_apply`](../ninjax/battle/residuals.py#L431) |  | 439, 445, 461 |  | 455 | 443, 444, 447, 459, 460, 463 | 444, 447, 460, 463 |
-| [`residual_abilities`](../ninjax/battle/residuals.py#L472) | 484 |  |  |  |  |  |
+| [`_apply_residual_hp`](../ninjax/battle/residuals.py#L138) |  | 159 |  |  |  |  |
+| [`_apply_hp_phase_to_player`](../ninjax/battle/residuals.py#L185) |  | 199 |  |  | 197, 198, 202 | 198, 202 |
+| [`_run_two_holder_hp_phase`](../ninjax/battle/residuals.py#L206) | 210 |  |  |  |  |  |
+| [`_run_binding_and_salt_hp_phase`](../ninjax/battle/residuals.py#L213) | 216 |  |  |  |  |  |
+| [`_run_pending_hp_phase`](../ninjax/battle/residuals.py#L219) |  | 231 |  |  | 228, 229, 240 | 229, 240 |
+| [`_run_hp_phase`](../ninjax/battle/residuals.py#L243) |  | 250 |  |  |  |  |
+| [`run_hp_residuals`](../ninjax/battle/residuals.py#L270) | 280 |  |  |  | 274, 277, 281 |  |
+| [`_run_static_hp_residual_group`](../ninjax/battle/residuals.py#L301) | 315 |  |  |  | 303, 305, 316 |  |
+| [`_run_dynamic_hp_residual_group`](../ninjax/battle/residuals.py#L320) | 327 |  |  |  | 323, 325, 328 |  |
+| [`step_side_conditions`](../ninjax/battle/residuals.py#L319) |  |  | 326 |  |  |  |
+| [`step_moody`](../ninjax/battle/residuals.py#L362) | 370 |  |  |  | 366, 369, 372 | 369, 372 |
+| [`_residual_orbs_apply`](../ninjax/battle/residuals.py#L386) |  | 392 |  |  |  |  |
+| [`residual_orbs`](../ninjax/battle/residuals.py#L404) | 408 |  |  |  |  |  |
+| [`leftovers`](../ninjax/battle/residuals.py#L411) | 420 |  |  |  | 415, 419, 422 | 419, 422 |
+| [`_residual_abilities_apply`](../ninjax/battle/residuals.py#L452) |  | 460, 466, 482 |  | 476 | 464, 465, 468, 480, 481, 484 | 465, 468, 481, 484 |
+| [`residual_abilities`](../ninjax/battle/residuals.py#L493) | 510 |  |  |  | 502, 506, 512 | 506, 512 |
 
 ## [ninjax/battle/rollback.py](../ninjax/battle/rollback.py)
 
@@ -138,7 +138,7 @@ by the owning function in the guide rather than enumerated as tree operations.
 | [`_resolve_queued_action`](../ninjax/battle/scheduler.py#L333) |  | 337 |  |  |  |  |
 | [`_finish_turn`](../ninjax/battle/scheduler.py#L341) |  |  |  | 349 |  |  |
 | [`replace_player`](../ninjax/battle/scheduler.py#L375) |  | 380 |  | 390 |  |  |
-| [`replace_active`](../ninjax/battle/scheduler.py#L394) | 398 |  |  |  |  |  |
+| [`replace_active`](../ninjax/battle/scheduler.py#L397) | 403 |  |  |  | 399, 402, 404 | 402, 404 |
 | [`advance_turn`](../ninjax/battle/scheduler.py#L402) | 417 | 408, 419 |  |  |  |  |
 
 ## [ninjax/battle/switching.py](../ninjax/battle/switching.py)
@@ -153,7 +153,7 @@ by the owning function in the guide rather than enumerated as tree operations.
 | [`reset_switch_effects`](../ninjax/battle/switching.py#L202) |  | 212 |  |  |  |  |
 | [`swap_out`](../ninjax/battle/switching.py#L258) |  | 305, 334, 337, 385 |  | 294 |  |  |
 | [`_apply_entry_recovery`](../ninjax/battle/switching.py#L392) |  | 409 |  |  |  |  |
-| [`swap_is_alive`](../ninjax/battle/switching.py#L418) |  |  |  | 433 |  |  |
+| [`swap_is_alive`](../ninjax/battle/switching.py#L440) |  |  |  |  | 444, 445, 447 | 445, 447 |
 
 ## [ninjax/battle/terastallization.py](../ninjax/battle/terastallization.py)
 
@@ -201,8 +201,8 @@ by the owning function in the guide rather than enumerated as tree operations.
 | [`_apply_secondary`](../ninjax/moves/effects.py#L334) |  | 340, 342, 346 |  |  |  |  |
 | [`_apply_secondary_condition`](../ninjax/moves/effects.py#L356) |  | 360 |  |  |  |  |
 | [`_apply_secondary_slot`](../ninjax/moves/effects.py#L412) |  | 418, 421 |  |  |  |  |
-| [`secondary_effects`](../ninjax/moves/effects.py#L427) | 449 | 436 |  |  |  |  |
-| [`after_damage`](../ninjax/moves/effects.py#L454) |  | 463, 468 |  |  |  |  |
+| [`secondary_effects`](../ninjax/moves/effects.py#L427) | 456 | 436 |  |  | 449, 457 | 455, 457 |
+| [`after_damage`](../ninjax/moves/effects.py#L454) |  | 464, 472 | 464 |  |  | 467, 475 |
 
 ## [ninjax/moves/execution.py](../ninjax/moves/execution.py)
 
@@ -220,7 +220,7 @@ by the owning function in the guide rather than enumerated as tree operations.
 | [`_prepare_explosion`](../ninjax/moves/execution.py#L236) |  | 245 |  |  |  |  |
 | [`_fail_selected_move`](../ninjax/moves/execution.py#L254) |  |  |  | 257 |  |  |
 | [`_apply_selected_move`](../ninjax/moves/execution.py#L260) |  | 262 |  |  |  |  |
-| [`dispatch_selected_move`](../ninjax/moves/execution.py#L273) |  | 311, 321, 339, 346, 352 | 343 |  |  |  |
+| [`dispatch_selected_move`](../ninjax/moves/execution.py#L278) |  | 316, 326, 348, 355, 361 | 352 |  | 342, 368 | 345, 368 |
 | [`_fail_sleep_talk`](../ninjax/moves/execution.py#L361) |  |  |  | 364 |  |  |
 | [`_select_sleep_talk_move`](../ninjax/moves/execution.py#L367) |  |  |  | 386 |  |  |
 | [`_prepare_sleep_talk`](../ninjax/moves/execution.py#L390) |  | 398 |  |  |  |  |
@@ -230,7 +230,7 @@ by the owning function in the guide rather than enumerated as tree operations.
 | [`_install_called_move`](../ninjax/moves/execution.py#L520) |  | 540 | 525 | 542 |  |  |
 | [`_restore_copycat`](../ninjax/moves/execution.py#L545) |  |  | 553 |  |  |  |
 | [`_execute_selected_or_called_move`](../ninjax/moves/execution.py#L574) |  | 580, 586, 589, 596, 604, 610 | 597, 608 |  |  |  |
-| [`_finish_called_move`](../ninjax/moves/execution.py#L617) |  | 624, 626, 631 |  |  | 630, 635 | 625, 634 |
+| [`_finish_called_move`](../ninjax/moves/execution.py#L627) |  | 634, 636, 643 | 635, 646 |  | 640, 647 | 642, 647 |
 | [`_record_call_failure`](../ninjax/moves/execution.py#L650) |  |  |  | 653 |  |  |
 | [`_charge_selected_move`](../ninjax/moves/execution.py#L661) |  |  |  | 675 |  |  |
 | [`prepare_charge_move`](../ninjax/moves/execution.py#L678) |  | 687, 693 |  |  |  |  |
@@ -240,11 +240,14 @@ by the owning function in the guide rather than enumerated as tree operations.
 
 | Function | Loop | Branch | Tree | Writer | History | Boundary |
 | --- | --- | --- | --- | --- | --- |
-| [`_apply_move_recoil`](../ninjax/moves/finalization.py#L53) |  | 68 |  |  |  |  |
-| [`finish_damaging_move`](../ninjax/moves/finalization.py#L72) |  | 95, 109, 110 |  | 92, 93 |  |  |
-| [`finish_attempt`](../ninjax/moves/finalization.py#L132) |  | 146, 149 |  |  |  |  |
-| [`after_move`](../ninjax/moves/finalization.py#L170) |  | 179, 184 |  |  |  |  |
-| [`after_move_finished`](../ninjax/moves/finalization.py#L187) |  | 215 |  | 208 |  |  |
+| [`_finish_with_pending`](../ninjax/moves/finalization.py#L130) |  |  |  |  | 132, 136 | 135, 136 |
+| [`_finish_attempt`](../ninjax/moves/finalization.py#L152) |  | 166, 169 |  |  |  |  |
+| [`_finish_damaging_move`](../ninjax/moves/finalization.py#L73) |  | 96, 110, 111 |  | 93, 94 |  |  |
+| [`_apply_move_recoil`](../ninjax/moves/finalization.py#L54) |  | 72 |  |  | 69, 71, 74 | 71, 74 |
+| [`finish_damaging_move`](../ninjax/moves/finalization.py#L120) |  |  |  |  |  |  |
+| [`finish_attempt`](../ninjax/moves/finalization.py#L178) |  |  |  |  |  |  |
+| [`after_move`](../ninjax/moves/finalization.py#L175) |  | 184, 189 |  |  |  |  |
+| [`after_move_finished`](../ninjax/moves/finalization.py#L192) |  | 224 |  | 217 | 209, 212, 225 | 212, 225 |
 
 ## [ninjax/moves/heal_bell.py](../ninjax/moves/heal_bell.py)
 
@@ -257,16 +260,16 @@ by the owning function in the guide rather than enumerated as tree operations.
 
 | Function | Loop | Branch | Tree | Writer | History | Boundary |
 | --- | --- | --- | --- | --- | --- |
-| [`_damage_substitute`](../ninjax/moves/hit_resolution.py#L51) |  |  |  | 61 |  |  |
-| [`_early_item_effects`](../ninjax/moves/hit_resolution.py#L105) |  | 111 |  |  |  |  |
-| [`resolve_damaging_hit`](../ninjax/moves/hit_resolution.py#L140) |  | 235, 362, 375, 389, 402, 431, 440, 447, 457, 472, 478, 480, 489, 497, 504 |  | 198, 268 |  |  |
+| [`_damage_substitute`](../ninjax/moves/hit_resolution.py#L52) |  |  |  | 62 |  |  |
+| [`_early_item_effects`](../ninjax/moves/hit_resolution.py#L132) |  | 138 |  |  |  |  |
+| [`resolve_damaging_hit`](../ninjax/moves/hit_resolution.py#L167) |  | 262, 389, 417, 450, 459, 468, 478, 497, 503, 507, 516, 524, 531 |  | 225, 295 | 445, 466, 493, 506 | 448, 466, 496, 506 |
 
 ## [ninjax/moves/locked.py](../ninjax/moves/locked.py)
 
 | Function | Loop | Branch | Tree | Writer | History | Boundary |
 | --- | --- | --- | --- | --- | --- |
 | [`_start_lock`](../ninjax/moves/locked.py#L50) |  | 52 |  |  |  |  |
-| [`_advance_lock`](../ninjax/moves/locked.py#L68) |  | 87, 89 |  |  |  |  |
+| [`_advance_lock`](../ninjax/moves/locked.py#L69) |  | 92, 94 | 95 |  | 88, 96 | 91, 96 |
 | [`interrupt_lock`](../ninjax/moves/locked.py#L94) |  | 100 |  |  |  |  |
 | [`update_lock`](../ninjax/moves/locked.py#L109) |  | 117, 121 |  |  |  |  |
 
@@ -279,7 +282,7 @@ by the owning function in the guide rather than enumerated as tree operations.
 | [`_run_hit_loop`](../ninjax/moves/multi_hit.py#L181) | 185 |  |  |  |  |  |
 | [`_commit_hit_loop`](../ninjax/moves/multi_hit.py#L195) |  |  |  |  | 198 | 198 |
 | [`_replay_hit_loop`](../ninjax/moves/multi_hit.py#L201) |  |  |  |  | 207 |  |
-| [`resolve_multi_hit`](../ninjax/moves/multi_hit.py#L225) |  | 242, 264, 272, 280 |  |  | 260, 261, 264 | 261 |
+| [`resolve_multi_hit`](../ninjax/moves/multi_hit.py#L225) |  | 244, 266, 284, 293 |  |  | 262, 266, 272, 275, 282, 290 | 263, 273, 275, 283, 290 |
 
 ## [ninjax/moves/properties.py](../ninjax/moves/properties.py)
 
@@ -312,37 +315,37 @@ by the owning function in the guide rather than enumerated as tree operations.
 
 | Function | Loop | Branch | Tree | Writer | History | Boundary |
 | --- | --- | --- | --- | --- | --- |
-| [`_direct_status_move_heal`](../ninjax/moves/status.py#L38) |  |  |  | 43 |  |  |
-| [`_direct_status_move_rest`](../ninjax/moves/status.py#L63) |  | 75, 77 |  |  |  |  |
-| [`_direct_status_move_assign`](../ninjax/moves/status.py#L82) |  |  |  | 86 |  |  |
-| [`_direct_status_move_split`](../ninjax/moves/status.py#L98) | 105, 106 |  |  |  |  |  |
+| [`_direct_status_move_heal`](../ninjax/moves/status.py#L39) |  |  |  | 44 |  |  |
+| [`_direct_status_move_rest`](../ninjax/moves/status.py#L54) |  | 75 | 71 |  |  | 64, 72 |
+| [`_direct_status_move_assign`](../ninjax/moves/status.py#L79) |  |  |  | 83 |  |  |
+| [`_direct_status_move_split`](../ninjax/moves/status.py#L95) | 104, 105 |  |  |  |  | 101, 106 |
 | [`_pay_substitute_cost`](../ninjax/moves/status.py#L109) |  |  |  | 112 |  |  |
-| [`create_substitute`](../ninjax/moves/status.py#L131) |  | 134 |  |  |  |  |
-| [`create_shed_tail_substitute`](../ninjax/moves/status.py#L137) |  |  |  | 145 |  |  |
-| [`do_status_move`](../ninjax/moves/status.py#L148) |  | 151 |  |  |  |  |
-| [`_status_swap_items`](../ninjax/moves/status.py#L167) |  | 171 |  |  |  |  |
-| [`_status_memento`](../ninjax/moves/status.py#L191) |  | 195 |  |  |  |  |
-| [`_copy_status`](../ninjax/moves/status.py#L219) |  | 221 |  |  |  |  |
-| [`_status_property`](../ninjax/moves/status.py#L235) |  | 242, 244 |  |  |  |  |
-| [`_status_persistent_restriction`](../ninjax/moves/status.py#L253) |  | 257 |  |  |  |  |
-| [`_status_recovery_request`](../ninjax/moves/status.py#L261) |  | 273, 275 |  |  |  |  |
-| [`_stuff_cheeks`](../ninjax/moves/status.py#L278) |  | 286 |  |  |  |  |
-| [`_teatime`](../ninjax/moves/status.py#L294) | 302 | 303 |  |  |  |  |
-| [`_recycle`](../ninjax/moves/status.py#L306) |  | 309 |  |  |  |  |
-| [`_status_item_use`](../ninjax/moves/status.py#L312) |  | 316 |  |  |  |  |
-| [`_status_residual`](../ninjax/moves/status.py#L336) |  | 343 |  |  |  |  |
-| [`_special_status`](../ninjax/moves/status.py#L346) |  | 351 |  |  |  |  |
-| [`_tidy_up`](../ninjax/moves/status.py#L359) |  | 375 | 366 | 368, 370 |  |  |
-| [`_take_heart`](../ninjax/moves/status.py#L378) |  | 387 |  |  |  |  |
-| [`_cost_boost`](../ninjax/moves/status.py#L390) |  | 403 |  |  |  |  |
-| [`_status_cleanup_or_cost`](../ninjax/moves/status.py#L412) |  | 416 |  |  |  |  |
-| [`_timed_condition_status`](../ninjax/moves/status.py#L422) |  | 426 |  |  |  |  |
-| [`_instruct_status`](../ninjax/moves/status.py#L429) |  | 449 |  | 448 |  |  |
-| [`_status_move_effects`](../ninjax/moves/status.py#L452) |  | 455 |  |  |  |  |
-| [`_activate_destiny_bond`](../ninjax/moves/status.py#L505) |  |  |  | 509 |  |  |
-| [`use_destiny_bond`](../ninjax/moves/status.py#L518) |  | 521 |  |  |  |  |
-| [`_generic_status_move`](../ninjax/moves/status.py#L550) |  | 573, 590, 634 |  |  |  |  |
-| [`direct_status_move`](../ninjax/moves/status.py#L638) |  | 642 |  |  |  |  |
+| [`create_substitute`](../ninjax/moves/status.py#L131) |  | 137 |  |  | 134, 136, 138 | 136, 138 |
+| [`create_shed_tail_substitute`](../ninjax/moves/status.py#L141) |  |  |  | 149 |  |  |
+| [`do_status_move`](../ninjax/moves/status.py#L152) |  | 155 |  |  |  |  |
+| [`_status_swap_items`](../ninjax/moves/status.py#L171) |  | 175 |  |  |  |  |
+| [`_status_memento`](../ninjax/moves/status.py#L195) |  | 203 |  |  | 199, 204 | 202, 204 |
+| [`_copy_status`](../ninjax/moves/status.py#L223) |  | 225 |  |  |  |  |
+| [`_status_property`](../ninjax/moves/status.py#L239) |  | 246, 248 |  |  |  |  |
+| [`_status_persistent_restriction`](../ninjax/moves/status.py#L257) |  | 261 |  |  |  |  |
+| [`_status_recovery_request`](../ninjax/moves/status.py#L265) |  | 277, 279 |  |  |  |  |
+| [`_stuff_cheeks`](../ninjax/moves/status.py#L282) |  | 290 |  |  |  |  |
+| [`_teatime`](../ninjax/moves/status.py#L314) | 326 | 327 |  |  | 322, 328 | 325, 328 |
+| [`_recycle`](../ninjax/moves/status.py#L310) |  | 313 |  |  |  |  |
+| [`_status_item_use`](../ninjax/moves/status.py#L316) |  | 320 |  |  |  |  |
+| [`_status_residual`](../ninjax/moves/status.py#L340) |  | 347 |  |  |  |  |
+| [`_special_status`](../ninjax/moves/status.py#L350) |  | 355 |  |  |  |  |
+| [`_tidy_up`](../ninjax/moves/status.py#L363) |  | 379 | 370 | 372, 374 |  |  |
+| [`_take_heart`](../ninjax/moves/status.py#L382) |  | 391 |  |  |  |  |
+| [`_cost_boost`](../ninjax/moves/status.py#L428) |  | 450 | 448 |  | 436, 446, 447 | 440, 449 |
+| [`_status_cleanup_or_cost`](../ninjax/moves/status.py#L416) |  | 420 |  |  |  |  |
+| [`_timed_condition_status`](../ninjax/moves/status.py#L426) |  | 430 |  |  |  |  |
+| [`_instruct_status`](../ninjax/moves/status.py#L433) |  | 453 |  | 452 |  |  |
+| [`_status_move_effects`](../ninjax/moves/status.py#L495) |  | 505 |  |  | 498, 529 | 504, 529 |
+| [`_activate_destiny_bond`](../ninjax/moves/status.py#L509) |  |  |  | 513 |  |  |
+| [`use_destiny_bond`](../ninjax/moves/status.py#L522) |  | 525 |  |  |  |  |
+| [`_generic_status_move`](../ninjax/moves/status.py#L554) |  | 577, 594, 638 |  |  |  |  |
+| [`direct_status_move`](../ninjax/moves/status.py#L642) |  | 646 |  |  |  |  |
 
 ## [ninjax/moves/theft.py](../ninjax/moves/theft.py)
 
@@ -485,8 +488,8 @@ by the owning function in the guide rather than enumerated as tree operations.
 | [`_consume_held_item`](../ninjax/side/item_effects.py#L322) |  |  |  | 325 |  |  |
 | [`_assign_item`](../ninjax/side/item_effects.py#L367) |  |  |  | 381, 382 |  |  |
 | [`remove_item`](../ninjax/side/item_effects.py#L420) |  | 427 |  |  |  |  |
-| [`swap_items`](../ninjax/side/item_effects.py#L431) |  | 451 |  |  |  |  |
-| [`steal_item`](../ninjax/side/item_effects.py#L460) |  | 468 |  |  |  |  |
+| [`swap_items`](../ninjax/side/item_effects.py#L431) |  | 455 |  |  | 451, 456 | 454, 456 |
+| [`steal_item`](../ninjax/side/item_effects.py#L465) |  | 478 |  |  | 473, 480 | 477, 480 |
 | [`_apply_berry`](../ninjax/side/item_effects.py#L472) |  | 485 |  |  |  |  |
 | [`apply_eaten_berry`](../ninjax/side/item_effects.py#L490) |  | 494 |  |  |  |  |
 | [`recycle_item`](../ninjax/side/item_effects.py#L543) |  | 548 |  |  |  |  |
@@ -541,7 +544,7 @@ by the owning function in the guide rather than enumerated as tree operations.
 | [`conditional_reduce_boosts`](../ninjax/side/stat_effects.py#L43) |  | 46 |  |  |  |  |
 | [`_valid_stage`](../ninjax/side/stat_effects.py#L88) |  | 105 |  | 99 |  |  |
 | [`stages`](../ninjax/side/stat_effects.py#L110) |  | 114 |  |  |  |  |
-| [`stat_changes`](../ninjax/side/stat_effects.py#L119) | 125 |  |  |  |  |  |
+| [`stat_changes`](../ninjax/side/stat_effects.py#L120) | 133 |  |  |  | 126, 134 | 131, 134 |
 
 ## [ninjax/side/stat_healing.py](../ninjax/side/stat_healing.py)
 
@@ -574,7 +577,7 @@ by the owning function in the guide rather than enumerated as tree operations.
 | [`_reveal_status_ability`](../ninjax/side/status_effects.py#L151) |  |  |  | 155 |  |  |
 | [`_synchronize`](../ninjax/side/status_effects.py#L160) |  | 171 |  |  |  |  |
 | [`_status_reaction_step`](../ninjax/side/status_effects.py#L193) |  | 196 |  |  |  |  |
-| [`_after_status`](../ninjax/side/status_effects.py#L211) | 222 | 217 |  |  |  |  |
+| [`_after_status`](../ninjax/side/status_effects.py#L212) | 227 | 218 |  |  | 223, 229 | 226, 229 |
 | [`set_status`](../ninjax/side/status_effects.py#L226) |  | 255, 260, 262 |  |  |  |  |
 
 ## [ninjax/side/trapping.py](../ninjax/side/trapping.py)
@@ -669,15 +672,26 @@ by the owning function in the guide rather than enumerated as tree operations.
 | [`_checkpoint_lane`](../tools/staged/staged_rare_gates.py#L94) |  | 96 |  |  |  |  |
 | [`_gated_dispatch_other`](../tools/staged/staged_rare_gates.py#L100) |  | 106, 108 |  |  |  |  |
 
+## [tools/staged/staged_pending_events.py](../tools/staged/staged_pending_events.py)
+
+| Function | Loop | Branch | Tree | Writer | History | Boundary |
+| --- | --- | --- | --- | --- | --- | --- |
+| [`_commit_hit_recipient`](../ninjax/moves/hit_resolution.py#L72) |  | 79, 93 |  |  | 75, 78, 95 | 78, 95 |
+| [`_replay_failed`](../tools/staged/staged_pending_events.py#L23) |  |  | 28, 30 |  | 31 |  |
+| [`run_pending_route`](../tools/staged/staged_pending_events.py#L40) |  | 47 |  |  |  |  |
+| [`_run_pending_route`](../tools/staged/staged_pending_events.py#L56) |  | 74 | 61 |  | 59, 62–65, 80 | 63, 80 |
+
 ## [tools/staged/staged_route_experiments.py](../tools/staged/staged_route_experiments.py)
 
 | Function | Loop | Branch | Tree | Writer | History | Boundary |
 | --- | --- | --- | --- | --- | --- |
-| [`_gated_full`](../tools/staged/staged_route_experiments.py#L44) |  | 49 |  |  |  |  |
-| [`_lane`](../tools/staged/staged_route_experiments.py#L53) |  | 57 |  |  |  |  |
-| [`_gather_status`](../tools/staged/staged_route_experiments.py#L73) |  |  | 80, 83 |  |  |  |
-| [`compact_status`](../tools/staged/staged_route_experiments.py#L87) |  | 92 |  |  |  |  |
-| [`_gated_compact`](../tools/staged/staged_route_experiments.py#L97) |  | 104 |  |  |  |  |
+| [`_gated_full`](../tools/staged/staged_route_experiments.py#L45) |  | 50 |  |  |  |  |
+| [`_lane`](../tools/staged/staged_route_experiments.py#L54) |  | 58 |  |  |  |  |
+| [`_gather_masked_status`](../tools/staged/staged_route_experiments.py#L81) |  |  | 86, 90 |  |  |  |
+| [`_execute_masked_status`](../tools/staged/staged_route_experiments.py#L94) |  | 97 |  |  |  |  |
+| [`_gather_status`](../tools/staged/staged_route_experiments.py#L101) |  |  | 108, 111 |  |  |  |
+| [`compact_status`](../tools/staged/staged_route_experiments.py#L115) |  | 123 |  |  |  | 120 |
+| [`_gated_compact`](../tools/staged/staged_route_experiments.py#L128) |  | 142 |  |  |  |  |
 
 ## [tools/staged/staged_secondary_candidates.py](../tools/staged/staged_secondary_candidates.py)
 
@@ -732,15 +746,16 @@ by the owning function in the guide rather than enumerated as tree operations.
 
 | Function | Loop | Branch | Tree | Writer | History | Boundary |
 | --- | --- | --- | --- | --- | --- |
-| [`compact_update`](../tools/phase_six_runner.py#L67) |  |  | 70, 77 |  |  |  |
-| [`gated_reduced_loop`](../tools/phase_six_runner.py#L127) |  | 129 |  |  |  |  |
-| [`select_lanes`](../tools/phase_six_runner.py#L137) |  |  | 139 |  |  |  |
-| [`finish_hits`](../tools/phase_six_runner.py#L144) |  |  | 147 |  |  |  |
-| [`single_group`](../tools/phase_six_runner.py#L161) |  |  | 163 |  |  |  |
-| [`device_continuation`](../tools/phase_six_runner.py#L198) |  | 223 |  |  |  |  |
-| [`execute`](../tools/phase_six_runner.py#L203) |  | 221 |  |  |  |  |
-| [`full`](../tools/phase_six_runner.py#L208) |  |  | 209 |  |  |  |
-| [`compact`](../tools/phase_six_runner.py#L211) |  | 212 | 214 |  |  |  |
+| [`compact_update`](../tools/phase_six_runner.py#L68) |  |  | 71, 78 |  |  |  |
+| [`gated_reduced_loop`](../tools/phase_six_runner.py#L128) |  | 130 |  |  |  |  |
+| [`select_lanes`](../tools/phase_six_runner.py#L138) |  |  | 140 |  |  |  |
+| [`finish_hits`](../tools/phase_six_runner.py#L145) |  |  | 148 |  |  |  |
+| [`single_group`](../tools/phase_six_runner.py#L162) |  |  | 164 |  |  |  |
+| [`device_continuation`](../tools/phase_six_runner.py#L227) |  |  |  |  | 236 | 236 |
+| [`_device_continuation`](../tools/phase_six_runner.py#L199) |  | 224 |  |  |  |  |
+| [`execute`](../tools/phase_six_runner.py#L204) |  | 222 |  |  |  |  |
+| [`full`](../tools/phase_six_runner.py#L209) |  |  | 210 |  |  |  |
+| [`compact`](../tools/phase_six_runner.py#L212) |  | 213 | 215 |  |  |  |
 
 ## [tools/event_rollout_common.py](../tools/event_rollout_common.py)
 

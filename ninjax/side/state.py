@@ -419,7 +419,8 @@ class BattleState(struct.PyTreeNode):
     illusion_broken: Array = field(default_factory=partial(jnp.zeros, (2, 6), dtype=jnp.bool_))
     public_move_ids: Array = field(default_factory=partial(jnp.zeros, (2, 6, 4), dtype=jnp.int32))
     illusion_move_ids: Array = field(default_factory=partial(jnp.zeros, (2, 4), dtype=jnp.int32))
-    # Core snapshots omit history. Live writers and public states carry events.
+    # Transient writer for emitting mechanic callbacks and standalone helpers.
+    # Public episodes retain accumulated rows in EpisodeState.transition_events.
     events: EventBuffer | None = field(default_factory=EventBuffer.empty)
     hit_results: HitResults = field(default_factory=HitResults.empty)
     damage_history: DamageHistory = field(default_factory=DamageHistory)

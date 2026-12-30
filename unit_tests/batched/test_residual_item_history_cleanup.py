@@ -44,6 +44,45 @@ def _ability_lane(state, lane):
     return _history(state, lane)
 
 
+def _callback_ability_lane(state, lane):
+    """Cover Shed Skin draws and Slow Start expiry alongside cure and boost."""
+    state = _ability_lane(state, lane)
+    player = (lane // 2) % 2
+    mixed = lane >= 8
+    ability = jnp.where(mixed, AbilityEnum.SLOW_START, AbilityEnum.SPEED_BOOST)
+    state = update_active_fields(state, player, ability=ability[None])
+    ability = jnp.where(mixed, AbilityEnum.SHED_SKIN, AbilityEnum.HYDRATION)
+    state = update_active_fields(state, 1 - player, ability=ability[None])
+    volatile = state.volatile_status
+    timers = volatile.ability_state.slow_start_turns.at[player, 0].set(1)
+    return state.replace(volatile_status=volatile.replace(
+        ability_state=volatile.ability_state.replace(slow_start_turns=timers)))
+
+
+def _leftovers_lane(state, lane):
+    """Pair Leftovers recovery with a zero-fraction Sitrus reaction."""
+    holder = (lane // 2) % 2
+    for player in (0, 1):
+        hp = state.active_stats(player)[0] // 3
+        item = jnp.where(player == holder, ItemEnum.LEFTOVERS, ItemEnum.SITRUS_BERRY)
+        state = update_active_fields(state, player, item=item[None], current_hp=hp[None],
+                                     ability=jnp.array([AbilityEnum.CHEEK_POUCH]))
+    return _history(state, lane)
+
+
+def _moody_lane(state, lane):
+    """Exercise two active holders, capped stages, and skipped holders."""
+    for player in (0, 1):
+        hp = state.active_field('current_hp', player)
+        hp = jnp.where((lane >= 8) & (player == 1), 0, hp)
+        state = update_active_fields(state, player, ability=jnp.array([AbilityEnum.MOODY]),
+                                     current_hp=hp)
+    stages = state.boosts.normal_boosts
+    capped = jnp.where(lane >= 8, -6, 0)
+    stages = stages.at[0, 1:].set(capped)
+    return _history(state.replace(boosts=state.boosts.replace(normal_boosts=stages)), lane)
+
+
 def _item_lane(state, lane):
     """Alternate active holder, item eligibility and full queue behavior."""
     target = (lane // 2) % 2
@@ -66,6 +105,19 @@ def _abilities(state, lane, key):
     return residuals.residual_abilities(key, state, order=order)
 
 
+def _leftovers(state, lane, key):
+    """Run the residual item phase with both holder orders."""
+    del key
+    first = (lane // 4) % 2
+    return residuals.leftovers(state, order=jnp.stack((first, 1 - first)))
+
+
+def _moody(state, lane, key):
+    """Run Moody in both holder orders with explicit lane keys."""
+    first = (lane // 4) % 2
+    return residuals.step_moody(key, state, order=jnp.stack((first, 1 - first)))
+
+
 def _item(state, lane, key):
     """Apply a Water hit to each target with eligible and ineligible damage."""
     del key
@@ -82,20 +134,28 @@ def _execute_flat(*leaves, tree, function):
     return tuple(jax.tree.leaves(result))
 
 
-@pytest.mark.parametrize('kind', ['hp', 'abilities', 'item'])
+@pytest.mark.parametrize('kind', ['hp', 'abilities', 'item', 'ability_phase', 'leftovers', 'moody'])
 def test_residual_item_delta_matches_history(neutral_type, monkeypatch, kind):
     """Compare both variants, including event padding, gates, overflow and keys."""
     key, state = neutral_type
     lanes = jnp.arange(16, dtype=jnp.int32)
-    prepare = {'hp': _prepare_lane, 'abilities': _ability_lane, 'item': _item_lane}[kind]
+    prepare, function, module, flag = {
+        'hp': (_prepare_lane, _hp, residuals, 'RESIDUAL_EVENT_DELTAS'),
+        'abilities': (_ability_lane, _abilities, residuals, 'RESIDUAL_EVENT_DELTAS'),
+        'item': (_item_lane, _item, item_effects, 'ITEM_EVENT_DELTAS'),
+        'ability_phase': (_callback_ability_lane, _abilities, residuals, '_PENDING_RESIDUAL_CALLBACKS'),
+        'leftovers': (_leftovers_lane, _leftovers, residuals, '_PENDING_RESIDUAL_CALLBACKS'),
+        'moody': (_moody_lane, _moody, residuals, '_PENDING_RESIDUAL_CALLBACKS'),
+    }[kind]
+    if flag == '_PENDING_RESIDUAL_CALLBACKS':
+        monkeypatch.setattr(residuals, 'RESIDUAL_EVENT_DELTAS', True)
+    else:
+        monkeypatch.setattr(residuals, '_PENDING_RESIDUAL_CALLBACKS', False)
     states = jax.vmap(prepare, in_axes=(None, 0))(state, lanes)
     if kind == 'hp':
         states = jax.vmap(_history)(states, lanes)
     keys = jax.vmap(jax.random.fold_in, in_axes=(None, 0))(key, lanes)
     leaves, tree = jax.tree.flatten((states, lanes, keys))
-    function = {'hp': _hp, 'abilities': _abilities, 'item': _item}[kind]
-    module, flag = ((item_effects, 'ITEM_EVENT_DELTAS') if kind == 'item'
-                    else (residuals, 'RESIDUAL_EVENT_DELTAS'))
     outputs = []
     for enabled in (False, True):
         monkeypatch.setattr(module, flag, enabled)

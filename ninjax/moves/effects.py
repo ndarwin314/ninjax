@@ -446,8 +446,15 @@ def secondary_effects(key, state, player, move, reached_target=True, *, target_r
                       (state.active_field('current_hp', target)[0] > 0))
     apply = partial(_apply_secondary_slot, slots=slots, player=player, target=target,
                     target_allowed=target_allowed, move=move, ability=ability, target_raised=target_raised)
+    history = state.events
+    effects = move.secondaries
+    # A slot can emit 14 major-status/reaction rows, five confusion/berry
+    # rows, one restriction row, and the target and user stage changes.
+    per_slot = 20 + 3 * effects.stages.shape[-1] + effects.user_stages.shape[-1]
+    capacity = min(history.data.shape[0], per_slot * SECONDARY_SLOTS)
+    state = state.replace(events=pending.empty_pending(capacity))
     key, state = jax.lax.fori_loop(0, count, apply, (key, state))
-
+    state = state.replace(events=pending.commit_pending(history, state.events))
     return kings_rock_flinch(key, state, player, move, reached_target=reached_target)
 
 
@@ -460,11 +467,16 @@ def after_damage(state, player, move):
         hazards=state.hazards.replace(
             stealth_rocks=state.hazards.stealth_rocks.at[target].set(state.hazards.stealth_rocks[target] | ((ident == 830) & ~suppressed)),
             spikes=state.hazards.spikes.at[target].set(jnp.minimum(3, state.hazards.spikes[target] + ((ident == 845) & ~suppressed)))))
-    state = jax.lax.cond(ident == 746, _jaw_lock, _skip_jaw_lock, state, player)
+    history = state.events
+    core = jax.lax.cond(ident == 746, _jaw_lock, _skip_jaw_lock, state.core(), player)
+    # Clearing stat stages can emit one row per stage. The mutually exclusive
+    # spin path emits at most two rows, for Leech Seed removal and Speed.
+    state = core.replace(events=pending.empty_pending(8))
     terrain_clear = (ident == 861) | (ident == 798)
     rapid = ident == 229
     mortal = (ident == 866) & ~suppressed & (state.active_field('current_hp', player)[0] > 0)
     branch = jnp.select((ident == 499, terrain_clear, rapid | mortal), (0, 1, 2), default=3)
-    return jax.lax.switch(branch,
+    state = jax.lax.switch(branch,
         (partial(_after_damage_clear_boosts, target=target), _after_damage_update_field,
          partial(_after_damage_spin, player=player, rapid=rapid), _preserve_operand), state)
+    return state.replace(events=pending.commit_pending(history, state.events))

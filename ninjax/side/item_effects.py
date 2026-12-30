@@ -448,7 +448,12 @@ def swap_items(state, source, target, enabled=True):
         item_transfer_allowed(species[source], forms[source], other) &
         item_transfer_allowed(species[target], forms[target], own))
     exchange = partial(_swap_items_exchange, source=source, other=other, target=target, own=own)
-    return jax.lax.cond(success, exchange, _identity, state), success
+    history = state.events
+    # Four assignment rows, up to nine item-reaction rows per recipient,
+    # and up to one Paradox ability announcement per holder.
+    state = state.replace(events=empty_pending(24))
+    state = jax.lax.cond(success, exchange, _identity, state)
+    return state.replace(events=commit_pending(history, state.events)), success
 
 
 def _steal_item(state, *, recipient, holder, item):
@@ -457,7 +462,7 @@ def _steal_item(state, *, recipient, holder, item):
     return _activate_received_item(_assign_item(state, recipient, item, recipient), recipient)
 
 
-def steal_item(state, recipient, holder, *, holder_ability=None):
+def steal_item(state, recipient, holder, *, holder_ability=None, buffered=True):
     """Take a removable item into an empty living recipient's slot."""
     item = state.active_field('item', holder)[0]
     allowed = ((state.active_field('item', recipient)[0] == I.NONE) &
@@ -465,8 +470,14 @@ def steal_item(state, recipient, holder, *, holder_ability=None):
                can_remove_item(state, holder, recipient, holder_ability=holder_ability) &
                item_transfer_allowed(state.active_field('species', recipient)[0],
                                      state.active_field('form', recipient)[0], item))
-    return jax.lax.cond(allowed, partial(_steal_item, recipient=recipient, holder=holder, item=item),
-                       _identity, state)
+    history = state.events
+    if buffered:
+        # The two assignments use three rows. The recipient's largest item
+        # reaction is White Herb: one consumption and up to eight stages.
+        state = state.replace(events=empty_pending(12))
+    state = jax.lax.cond(allowed, partial(_steal_item, recipient=recipient, holder=holder, item=item),
+                         _identity, state)
+    return state.replace(events=commit_pending(history, state.events)) if buffered else state
 
 
 def _apply_berry(state, *, player, item):

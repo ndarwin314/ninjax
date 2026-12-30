@@ -12,9 +12,19 @@ from tools import event_recovery
 class Container:
     """Small stand-in for the nested immutable state and timestep records."""
     battle: object = None
+    transition_events: object = None
     events: object = None
     observation: object = None
     transitions: object = None
+
+    @property
+    def event_history(self):
+        """Read the transition writer from its outer owner."""
+        return self.transition_events
+
+    def with_transition_events(self, events):
+        """Replace the outer transition writer."""
+        return self.replace(transition_events=events)
 
     def replace(self, **updates):
         """Return a copy with the requested fields replaced."""
@@ -36,11 +46,11 @@ def test_replay_projection_preserves_order_and_overflow(monkeypatch, capacity, c
               if name not in ('count', 'overflow')}
     transitions = TransitionEvents(**fields, count=np.array([count, count], np.int32),
                                    overflow=np.array([False, False]))
-    state = Container(battle=Container(events=events))
+    state = Container(transition_events=events)
     timestep = Container(observation=Container(transitions=transitions))
 
     state, timestep = event_recovery._prefix(state, timestep)
-    result = state.battle.events
+    result = state.event_history
     assert int(result.count) == min(count, capacity)
     assert bool(result.overflow) == (count > capacity)
     np.testing.assert_array_equal(result.data[:, 0], rows[:capacity])

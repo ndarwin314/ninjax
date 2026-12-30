@@ -46,7 +46,7 @@ def test_frisk_reveals_only_items_and_retains_knowledge(neutral_type):
     assert not obs.team.sheet_known[0, 1, 0]
     assert jnp.all(obs.team.stats[0, 1] == 0)
     assert jnp.all(obs.team.nature[0, 1] == 0)
-    switched = swap_out(key, state.battle, 1, 1)
+    switched = swap_out(key, state.battle_with_writer(), 1, 1)
     obs = env.observe(state.replace(battle=switched))
     assert obs.team.item_known[0, 1, 0] and obs.team.item[0, 1, 0] == I.LIFE_ORB
     assert not obs.team.item_known[0, 1, 1]

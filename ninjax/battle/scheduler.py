@@ -20,6 +20,7 @@ from ninjax.moves.execution import continuation_move, continuation_slot
 from ninjax.moves.catalogue import MoveSlots
 from ninjax.records.events import Cause, EventKind, capture_conditions_from_values, condition_values, emit
 from ninjax.records.hits import HitOutcome
+from ninjax.records.pending import commit_pending, empty_pending
 from ninjax.enums.pokemon import Status
 from ninjax.side.form_effects import reactive_form_update
 from ninjax.side.item_effects import custap_priorities, refresh_paradox
@@ -39,6 +40,22 @@ def _continuation_id(volatile):
     """Get the move bound to a charge or repeat, excluding recharge."""
     c = volatile.continuation
     return jnp.where(c.locked.move_id != 0, c.locked.move_id, c.charging_move_id)
+
+
+def _open_transition_phase(current):
+    """Give a scalar phase a local prefix on modern decision states."""
+    history = current.event_history
+    if current.transition_events is None:
+        return current.battle_with_writer()
+    return current.battle.replace(events=empty_pending(history.data.shape[0]))
+
+
+def _commit_transition_phase(current, battle, *, include_switches=False):
+    """Return phase core and keep the accepted event destination outside it."""
+    if current.transition_events is None:
+        return current.store_battle(battle)
+    history = commit_pending(current.event_history, battle.events, include_switches=include_switches)
+    return current.replace(battle=battle.core(), transition_events=history)
 
 
 def _queue_actions(current, actions):
@@ -62,7 +79,7 @@ def _queue_actions(current, actions):
     ordinary_action = has_move | struggle | recharge
     move_types = jnp.where(struggle | recharge, MoveType.PHYSICAL, move_types)
     fractional = jnp.where(struggle | recharge, 0, fractional)
-    battle, fractional = custap_priorities(current.battle, move_types, fractional, ordinary_action)
+    battle, fractional = custap_priorities(_open_transition_phase(current), move_types, fractional, ordinary_action)
     priorities = jnp.where(actions.move_type == ActionType.SWITCH, 7, jnp.where(has_move, priorities, 0))
     first, second = action_order(order_key, battle, priorities,
                                  fractional_priority=jnp.where(ordinary_action, fractional, 0))
@@ -80,7 +97,7 @@ def _queue_actions(current, actions):
     for actor in (first, second):
         battle = emit(battle, EventKind.CONDITION, actor, detail=prepared[actor],
                       after=1, enabled=prepared[actor] != 0)
-    return current.replace(key=key, battle=battle, pending_actions=actions, queued_actor_slot=current.battle.active_index[:, 0],
+    return _commit_transition_phase(current, battle).replace(key=key, pending_actions=actions, queued_actor_slot=current.battle.active_index[:, 0],
                            order=jnp.stack((first, second)), cursor=jnp.int32(0), field_pending=jnp.bool_(True),
                            acting_player_mask=jnp.zeros(2, bool))
 
@@ -141,17 +158,18 @@ def _resolve_teras(current, *, declarations):
     """Resolve both players' transformation actions in Speed order."""
     key, order_key = random.split(current.key)
     order = jnp.stack(action_order(order_key, current.battle, jnp.zeros(2, jnp.int32)))
-    battle = lax.fori_loop(0, 2, partial(_tera_player, order=order, declarations=declarations), current.battle)
-    return current.replace(key=key, battle=battle)
+    battle = lax.fori_loop(0, 2, partial(_tera_player, order=order, declarations=declarations),
+                           _open_transition_phase(current))
+    return _commit_transition_phase(current, battle).replace(key=key)
 
 
 def _action_snapshot(current):
     """Retain the pre-action core and scalar event cursor for move revelation."""
-    return current.core(), current.battle.events.count
+    return current.core(), current.event_history.count
 
 
-def _prepare_queued_action(current, *, enabled=True):
-    """Prepare the actor, suppressing speculative event writes in inactive lanes."""
+def _prepare_queued_action(current, *, enabled=True, local_writer=False):
+    """Prepare the actor and, for a scalar action, return a separate destination."""
     request = current.battle.instruct_request
     instructed = request.player >= 0
     dancing = instructed & request.dancer
@@ -228,23 +246,38 @@ def _prepare_queued_action(current, *, enabled=True):
     battle_with_context = battle_with_context.replace(team=battle_with_context.team.replace(moves=moves),
                                                        volatile_status=v.replace(called_move=called))
     battle_with_context = remember_ability(battle_with_context, player, AbilityEnum.DANCER, dancing & can_act)
+    if local_writer:
+        history = current.event_history
+        writer = empty_pending(history.data.shape[0], track_moves=True)
+    else:
+        writer = current.event_history
+    battle_with_context = battle_with_context.replace(events=writer)
     battle_with_context = emit(battle_with_context, EventKind.ABILITY, player,
                                detail=AbilityEnum.DANCER, enabled=enabled & dancing & can_act)
-    return (_action_snapshot(current), battle_with_context, chosen, player, can_act,
-            original, dancing, bound_slot, continuation_id, instructed)
+    operands = (_action_snapshot(current), battle_with_context, chosen, player, can_act,
+                original, dancing, bound_slot, continuation_id, instructed)
+    return (current.event_history, operands) if local_writer else operands
 
 
 def _execute_queued_action(current):
     """Dispatch the prepared actor and commit its aftermath with a single history."""
-    before, battle_with_context, chosen, player, can_act, *tail = _prepare_queued_action(current)
+    separate = current.transition_events is not None
+    if separate:
+        history, operands = _prepare_queued_action(current, local_writer=True)
+    else:
+        history = None
+        operands = _prepare_queued_action(current)
+    before, battle_with_context, chosen, player, can_act, *tail = operands
     key, battle = lax.cond(can_act,
         partial(_dispatch_queued_action, chosen=chosen, player=player),
         _keep_key_state, before[0].key, battle_with_context)
-    return _complete_queued_action(before, key, battle, chosen, player, can_act, *tail)
+    return _complete_queued_action(before, key, battle, chosen, player, can_act, *tail,
+                                   separate_history=separate, history=history)
 
 
 def _complete_queued_action(before, key, battle, chosen, player, can_act, original,
-                            dancing, bound_slot, continuation_id, instructed):
+                            dancing, bound_slot, continuation_id, instructed, *,
+                            separate_history=True, history=None):
     """Compare core states and reveal only moves announced after the saved cursor."""
     current, event_start = before
     called = battle.volatile_status.called_move
@@ -291,6 +324,10 @@ def _complete_queued_action(before, key, battle, chosen, player, can_act, origin
     battle = _refresh_action_abilities(current.battle, battle)
     battle = refresh_paradox(battle)
     battle = capture_conditions_from_values(condition_values(current.battle), battle)
+    # The scalar action uses a local prefix. Rebase it before checking
+    # announcements, so rows beyond the real destination remain invisible.
+    if history is not None:
+        battle = battle.replace(events=commit_pending(history, battle.events, include_switches=True))
     slot = current.battle.active_index[player, 0]
     spent = battle.team.moves.current_pp[player, slot, :, 0] < current.battle.team.moves.current_pp[player, slot, :, 0]
     called_id = battle.volatile_status.called_move.called_move_id[player, 0]
@@ -298,10 +335,8 @@ def _complete_queued_action(before, key, battle, chosen, player, can_act, origin
     called = (called_id != 0) & (ids == called_id)
     # An announced move stays public even when Leppa immediately restores its PP.
     events = battle.events
-    new_move = (events.valid & (jnp.arange(events.valid.size) >= event_start) &
-                (events.kind == EventKind.MOVE) & (events.source == player) & (events.slot == slot))
     announced = (~dancing & (ids > 0) & (battle.used_move_ids[player, slot] == ids) &
-                 jnp.any(new_move[:, None] & (events.detail[:, None] == ids), axis=0))
+                 events.announced_moves(event_start, player, slot, ids))
     revealed = spent | called | announced
     known = current.revealed_moves.at[player, slot].set(current.revealed_moves[player, slot] | revealed)
     disguised = (battle.illusion_slot[player] >= 0) & (battle.active_index[player, 0] == slot)
@@ -314,9 +349,10 @@ def _complete_queued_action(before, key, battle, chosen, player, can_act, origin
     battle = battle.replace(switch_requested=jnp.zeros(2, bool), revival_requested=jnp.zeros(2, bool),
                             switch_transfer=jnp.where(pivot, battle.switch_transfer, 0))
     requested = pivot | revival
-    return current.replace(key=key, battle=battle, revealed_moves=known, cursor=current.cursor + ~instructed,
+    updated = current.replace(key=key, battle=battle, revealed_moves=known, cursor=current.cursor + ~instructed,
         phase=jnp.where(jnp.any(revival), Phase.REVIVAL, jnp.where(jnp.any(pivot), Phase.REPLACEMENT, Phase.TURN)),
         acting_player_mask=requested)
+    return updated.separate_history() if separate_history else updated
 
 
 def _dance_move_slot(bank, move, *, player, slot, index, enabled):
@@ -340,14 +376,15 @@ def _resolve_queued_action(_, current):
 
 def _finish_turn(current):
     """Apply field effects once after the queued actions finish."""
-    before = current.battle.replace(
+    before = _open_transition_phase(current).replace(
         event_context=current.battle.event_context.replace(
             source=jnp.int32(-1),
             move_id=jnp.int32(0),
             cause=jnp.int32(Cause.FIELD)))
     key, battle = step_field(current.key, before)
     battle = capture_conditions_from_values(condition_values(before), battle)
-    return current.replace(key=key, battle=battle, turn=current.turn + 1, field_pending=jnp.bool_(False))
+    return _commit_transition_phase(current, battle, include_switches=True).replace(
+        key=key, turn=current.turn + 1, field_pending=jnp.bool_(False))
 
 
 def _execute_replacement(key, battle, player, index):
@@ -362,6 +399,8 @@ def _skip_replacement(key, battle, player, index):
 
 def _revive_party_member(key, battle, player, index):
     """Restore a selected fainted member without changing the active position."""
+    history = battle.events
+    battle = battle.core()
     team = battle.team
     hp = jnp.maximum(1, team.max_hp[player, index] // 2)
     team = team.replace(
@@ -369,7 +408,7 @@ def _revive_party_member(key, battle, player, index):
         is_alive=team.is_alive.at[player, index, 0].set(True),
         status=team.status.at[player, index, 0].set(Status.NONE),
         sleep_counter=team.sleep_counter.at[player, index, 0].set(0))
-    return key, battle.replace(team=team)
+    return key, battle.replace(team=team, events=history)
 
 
 def replace_player(player, carry):
@@ -378,7 +417,7 @@ def replace_player(player, carry):
     active = current.acting_player_mask[player] & (current.battle.winner < 0)
     branch = jnp.where(active, jnp.where(current.phase == Phase.REVIVAL, 2, 1), 0)
     key, battle = lax.switch(branch, (_skip_replacement, _execute_replacement, _revive_party_member),
-                             current.key, current.battle, player, actions.index[player])
+                             current.key, current.battle_with_writer(), player, actions.index[player])
 
     # A replacement requested after residuals joins before the next turn.
     # Showdown advances activeTurns before that turn's move choices.
@@ -388,19 +427,24 @@ def replace_player(player, carry):
     battle = battle.replace(volatile_status=v.replace(entry_turn=v.entry_turn.at[player, 0].set(entry)))
     battle = refresh_paradox(battle)
     battle = capture_conditions_from_values(condition_values(current.battle), battle)
-    return current.replace(key=key, battle=battle), actions
+    return current.store_battle(battle).replace(key=key), actions
 
 
 def replace_active(current, actions):
-    """Apply replacements sequentially through one compiled switch body."""
-
-    # A Python loop expands swap_out and its entry hooks for each side.
-    current, _ = lax.fori_loop(0, 2, replace_player, (current, actions))
-    return current.replace(acting_player_mask=jnp.zeros(2, bool))
+    """Apply sequential replacements with the accumulated writer outside the loop."""
+    history = current.event_history
+    # The destination itself bounds the retained prefix. Saturation only
+    # affects overflow after the local writer has captured that prefix.
+    battle = current.battle.replace(events=empty_pending(history.data.shape[0]))
+    current, _ = lax.fori_loop(0, 2, replace_player, (current.store_battle(battle), actions))
+    events = commit_pending(history, current.event_history, include_switches=True)
+    return current.store_battle(current.battle.replace(events=events)).replace(
+        acting_player_mask=jnp.zeros(2, bool))
 
 
 def advance_turn(state, actions):
-    """Execute queued simultaneous choices and pause for replacement decisions."""
+    """Execute queued choices with a transition writer beside the battle core."""
+    state = state.separate_history()
     select = _queue_actions
 
 

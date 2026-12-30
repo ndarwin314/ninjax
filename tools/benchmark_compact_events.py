@@ -164,7 +164,7 @@ def check_conditions(result, output_tree):
     """Require action condition events and end-of-turn Gravity expiry."""
     episode_tree = output_tree.children()[0]
     episode = episode_tree.unflatten(result[:episode_tree.num_leaves])
-    events = bench.to_host(jax.vmap(type(episode.battle.events).unpack)(episode.battle.events))
+    events = bench.to_host(jax.vmap(type(episode.event_history).unpack)(episode.event_history))
     field_expiry = (events.valid & (events.kind == EventKind.CONDITION) &
                     (events.detail == 11) & (events.cause == Cause.FIELD) &
                     (events.before == 1) & (events.after == 0))

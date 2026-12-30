@@ -18,6 +18,7 @@ from ninjax.moves.heal_bell import heal_bell
 from ninjax.moves.protection import apply_protection
 from ninjax.records.events import Cause, EventKind, emit
 from ninjax.records.hits import HitOutcome, HitRecipient, record_hit
+from ninjax.records.pending import commit_pending, empty_pending
 from ninjax.restrictions import apply_persistent_restriction, attempt_restriction
 from ninjax.side.faint_effects import clear_destiny_bond, direct_faint
 from ninjax.side.electric_charge import set_electric_charge
@@ -45,16 +46,6 @@ def _direct_status_move_heal(c, *, player, mon):
     return status_berry(take_damage_value(c, player, -mon.max_hp, False), player)
 
 
-def _direct_status_move_restore_state(_, *, s):
-    """Direct status move restore state."""
-    return s
-
-
-def _preserve_operand(s):
-    """Preserve operand."""
-    return s
-
-
 def _direct_status_move_record_hit(s, *, player):
     """Direct status move record hit."""
     return record_hit(s, 0, player, HitOutcome.FAILED)
@@ -67,15 +58,21 @@ def _direct_status_move_rest(args, *, player):
     eligible = (mon.current_hp[0] < mon.max_hp) & (mon.status[0] != Status.SLEEP) & (mon.current_hp[0] > 0)
     # Reuse terrain and ability sleep checks, but allow Rest to replace a
     # burn/poison/paralysis. Failed sleep attempts restore the original state.
-    candidate = update_active_fields(s, player, status=jnp.zeros_like(mon.status))
+    # The probe can emit a status clear and the new sleep status. It
+    # suppresses item callbacks and uses a self-inflicted status cause.
+    history = s.events
+    candidate = s.replace(events=empty_pending(2))
+    candidate = update_active_fields(candidate, player, status=jnp.zeros_like(mon.status))
     key, candidate = set_status(key, candidate, player, jnp.array([Status.SLEEP]), activate_items=False,
                                 source=player, cause=Cause.STATUS)
     success = eligible & (candidate.active.status[player, 0] == Status.SLEEP)
+    pending = candidate.events.replace(count=jnp.where(success, candidate.events.count, 0),
+                                       overflow=success & candidate.events.overflow)
+    core = jax.tree.map(partial(jnp.where, success), candidate.core(), s.core())
+    state = core.replace(events=commit_pending(history, pending))
     heal = partial(_direct_status_move_heal, player=player, mon=mon)
-    result = jax.lax.cond(success, heal, partial(_direct_status_move_restore_state, s=s), candidate)
     # Rest's failure needs an explicit move outcome for Stomping Tantrum.
-    result = jax.lax.cond(success, _preserve_operand,
-        partial(_direct_status_move_record_hit, player=player), result)
+    result = jax.lax.cond(success, heal, partial(_direct_status_move_record_hit, player=player), state)
     return key, result
 
 
@@ -97,13 +94,16 @@ def _direct_status_move_after_hp_change(p, s):
 
 def _direct_status_move_split(args):
     """Set both HP values to their original mean before reactive healing."""
-
-
     key, s = args
+    history = s.events
+    # Each side contributes one split row, a Sitrus item row, and at most
+    # two reactive healing rows. Keep both assignments before either berry.
+    s = s.replace(events=empty_pending(8))
     average = jnp.maximum(1, jnp.sum(s.active.current_hp) // 2)
     assign = partial(_direct_status_move_assign, average=average)
     s = jax.lax.fori_loop(0, 2, assign, s)
-    return key, jax.lax.fori_loop(0, 2, _direct_status_move_after_hp_change, s)
+    s = jax.lax.fori_loop(0, 2, _direct_status_move_after_hp_change, s)
+    return key, s.replace(events=commit_pending(history, s.events))
 
 
 def _pay_substitute_cost(s, *, player, cost):
@@ -131,7 +131,11 @@ def _substitute_terms(state, player):
 def create_substitute(state, player):
     """Spend a quarter of maximum HP to create a switch-cleared Substitute."""
     cost, eligible = _substitute_terms(state, player)
-    return jax.lax.cond(eligible, partial(_pay_substitute_cost, player=player, cost=cost), _identity, state)
+    history = state.events
+    # The cost can emit HP and three Sitrus reaction rows. Creation follows.
+    local = state.replace(events=empty_pending(5))
+    local = jax.lax.cond(eligible, partial(_pay_substitute_cost, player=player, cost=cost), _identity, local)
+    return local.replace(events=commit_pending(history, local.events))
 
 
 def create_shed_tail_substitute(state, player):
@@ -192,7 +196,12 @@ def _status_memento(k, s, *, attacker_idx, move):
     """Lower both offensive stats and directly faint after reaching target."""
     result = s.hit_results[0]
     reached = (result.outcome == HitOutcome.HIT) & (result.recipient == HitRecipient.POKEMON)
-    return k, jax.lax.cond(reached, partial(_apply_memento, attacker_idx=attacker_idx, move=move), _identity, s)
+    history = s.events
+    # Each opposing drop can reveal Mirror Armor, write a stage and trigger
+    # a response. The direct user faint contributes up to two rows.
+    s = s.replace(events=empty_pending(8))
+    s = jax.lax.cond(reached, partial(_apply_memento, attacker_idx=attacker_idx, move=move), _identity, s)
+    return k, s.replace(events=commit_pending(history, s.events))
 
 
 def _status_destiny_bond(k, s, *, attacker_idx):
@@ -252,10 +261,13 @@ def _status_direct(k, s, *, attacker_idx, move):
 
 def _status_persistent_restriction(key, state, *, attacker_idx, move):
     """Apply Torment or Imprison and mark a repeat or immune attempt as failed."""
+    history = state.events
+    # A target's Mental Herb can consume itself while clearing Torment.
+    state = state.replace(events=empty_pending(1))
     state, success = apply_persistent_restriction(state, attacker_idx, move)
     target = jnp.where(move.target_self[0], attacker_idx, 1 - attacker_idx)
     state = jax.lax.cond(success, _identity, partial(_record_status_failure, target=target), state)
-    return key, state
+    return key, state.replace(events=commit_pending(history, state.events))
 
 
 def _status_recovery_request(key, state, *, attacker_idx, move):
@@ -270,20 +282,28 @@ def _status_recovery_request(key, state, *, attacker_idx, move):
     state = state.replace(
         revival_requested=state.revival_requested.at[player].set(revive & eligible))
     state = queue_entry_recovery(state, player, lunar_dance=ident == 461, enabled=~revive & eligible)
+    history = state.events
+    # Healing Wish and Lunar Dance directly faint, emitting HP and faint rows.
+    state = state.replace(events=empty_pending(2))
     state = jax.lax.cond(~revive & eligible, partial(direct_faint, player=player, source=player, cause=Cause.SELF_KO),
                          _identity, state)
-    return key, jax.lax.cond(revive & ~eligible, partial(_record_status_failure, target=player), _identity, state)
+    state = jax.lax.cond(revive & ~eligible, partial(_record_status_failure, target=player), _identity, state)
+    return key, state.replace(events=commit_pending(history, state.events))
 
 
 def _stuff_cheeks(state, *, player):
     """Gain Defense before force-feeding the user's berry."""
+    history = state.events
+    # One self-stage row and at most four berry consumption and effect rows.
+    state = state.replace(events=empty_pending(5))
     berry = is_berry(state.active_field('item', player)[0])
     defense = StatEnum.DEFENSE
     before = state.boosts.normal_boosts[player, defense]
     state = stat_changes(state, player, jnp.array([defense]), jnp.array([jnp.where(berry, 2, 0)]))
     boosted = state.boosts.normal_boosts[player, defense] != before
     state = force_eat_berry(state, player, boosted)
-    return jax.lax.cond(~boosted, partial(_record_status_failure, target=player), _identity, state)
+    state = jax.lax.cond(~boosted, partial(_record_status_failure, target=player), _identity, state)
+    return state.replace(events=commit_pending(history, state.events))
 
 
 def _teatime_eater(player, state, *, eligible):
@@ -299,8 +319,13 @@ def _teatime(state, *, player):
     reached = ~hidden | own | (ability == AbilityEnum.NO_GUARD) | (ability[player] == AbilityEnum.NO_GUARD)
     eligible = (reached & (own | (ability != AbilityEnum.GOOD_AS_GOLD)) &
                 (state.active_field('current_hp')[:, 0] > 0) & is_berry(state.active_field('item')[:, 0]))
+    history = state.events
+    # Each holder can emit consumption, status and confusion cures, and
+    # Cheek Pouch healing. Visit both holders before committing their rows.
+    state = state.replace(events=empty_pending(8))
     state = jax.lax.fori_loop(0, 2, partial(_teatime_eater, eligible=eligible), state)
-    return jax.lax.cond(jnp.any(eligible), _identity, partial(_record_status_failure, target=player), state)
+    state = jax.lax.cond(jnp.any(eligible), _identity, partial(_record_status_failure, target=player), state)
+    return state.replace(events=commit_pending(history, state.events))
 
 
 def _recycle(state, *, player):
@@ -336,11 +361,16 @@ def _parting_shot(key, state, *, attacker_idx, move):
 def _status_residual(key, state, *, attacker_idx, move):
     """Apply the residual using the final source selected by hit routing."""
     target = jnp.where(move.target_self[0], attacker_idx, 1-attacker_idx)
+    history = state.events
+    # The final condition announcement follows either the self-stage vector
+    # or Ghost Curse's HP cost and possible berry reactions.
+    state = state.replace(events=empty_pending(max(move.boost_stat.size, 4) + 1))
     old = state.event_context
     state = state.replace(event_context=old.replace(source=jnp.asarray(attacker_idx, jnp.int32)))
     state, success = apply_residual_status(state, attacker_idx, move)
     state = state.replace(event_context=old)
-    return key, jax.lax.cond(success, _identity, partial(_record_status_failure, target=target), state)
+    state = jax.lax.cond(success, _identity, partial(_record_status_failure, target=target), state)
+    return key, state.replace(events=commit_pending(history, state.events))
 
 
 def _special_status(key, state, *, attacker_idx, move):
@@ -358,6 +388,9 @@ def _special_status(key, state, *, attacker_idx, move):
 
 def _tidy_up(state, player):
     """Remove both sides' hazards and substitutes, then raise Attack and Speed."""
+    history = state.events
+    # Two substitute removals and two self-stage changes are possible.
+    state = state.replace(events=empty_pending(4))
     hazards = state.hazards
     had_hazards = jnp.any(jnp.stack([jnp.any(x != 0) for x in jax.tree.leaves(hazards)]))
     substitutes = state.volatile_status.substitute_hp
@@ -372,11 +405,15 @@ def _tidy_up(state, player):
     before = state.boosts.normal_boosts[player]
     state = stat_changes(state, player, jnp.array([StatEnum.ATTACK, StatEnum.SPEED]), jnp.array([1, 1]))
     success = had_hazards | had_substitute | jnp.any(before != state.boosts.normal_boosts[player])
-    return jax.lax.cond(success, _identity, partial(_record_status_failure, target=player), state)
+    state = jax.lax.cond(success, _identity, partial(_record_status_failure, target=player), state)
+    return state.replace(events=commit_pending(history, state.events))
 
 
 def _take_heart(state, player):
     """Boost Special Attack and Special Defense and cure the user's status."""
+    history = state.events
+    # Both self-stage changes precede the single status cure.
+    state = state.replace(events=empty_pending(3))
     before = state.boosts.normal_boosts[player]
     status = state.active_field('status', player)[0]
     state = stat_changes(state, player, jnp.array([StatEnum.SPECIAL_ATTACK, StatEnum.SPECIAL_DEFENSE]),
@@ -384,7 +421,8 @@ def _take_heart(state, player):
     state = update_active_fields(state, player, status=jnp.array([Status.NONE]), sleep_counter=jnp.array([0]))
     state = state.replace(toxic_counter=state.toxic_counter.at[player].set(0))
     success = (status != Status.NONE) | jnp.any(before != state.boosts.normal_boosts[player])
-    return jax.lax.cond(success, _identity, partial(_record_status_failure, target=player), state)
+    state = jax.lax.cond(success, _identity, partial(_record_status_failure, target=player), state)
+    return state.replace(events=commit_pending(history, state.events))
 
 
 def _cost_boost(state, player, move):
@@ -395,18 +433,21 @@ def _cost_boost(state, player, move):
     numerator = jnp.where(soul, 33, 50)
     eligible = (maximum > 1) & (100 * hp > numerator * maximum)
     before = state.boosts.normal_boosts[player]
-    candidate = stat_changes(state, player, move.boost_stat, move.boost_stages)
+    history = state.events
+    # Each self-stage vector entry emits at most one row. The HP cost can
+    # emit HP, a Sitrus item, and two healing rows. Reject both the rows and
+    # overflow when eligibility or the boost check fails.
+    candidate = state.replace(events=empty_pending(move.boost_stat.size + 4))
+    candidate = stat_changes(candidate, player, move.boost_stat, move.boost_stages)
     changed = jnp.any(before != candidate.boosts.normal_boosts[player])
     success = eligible & changed
     cost = jnp.maximum(1, maximum * numerator // 100)
     candidate = pay_hp_cost(candidate, player, jnp.reshape(cost, (1,)))
-    return jax.lax.cond(success, partial(_status_candidate, candidate=candidate),
-                        partial(_record_status_failure, target=player), state)
-
-
-def _status_candidate(state, *, candidate):
-    """Return the successful candidate from a conditional status operation."""
-    return candidate
+    pending = candidate.events.replace(count=jnp.where(success, candidate.events.count, 0),
+                                       overflow=success & candidate.events.overflow)
+    core = jax.tree.map(partial(jnp.where, success), candidate.core(), state.core())
+    state = core.replace(events=commit_pending(history, pending))
+    return jax.lax.cond(success, _identity, partial(_record_status_failure, target=player), state)
 
 
 def _status_cleanup_or_cost(key, state, *, attacker_idx, move):
@@ -421,9 +462,11 @@ def _status_cleanup_or_cost(key, state, *, attacker_idx, move):
 
 def _timed_condition_status(key, state, *, attacker_idx, move):
     """Start or toggle a field condition and record rejected reapplication."""
-    state, success = field_condition_effect(state, attacker_idx, move)
+    history = state.events
+    state, success = field_condition_effect(state.core(), attacker_idx, move)
     target = jnp.where(move.target_self[0], attacker_idx, 1 - attacker_idx)
-    return key, jax.lax.cond(success, _identity, partial(_record_status_failure, target=target), state)
+    state = jax.lax.cond(success, _identity, partial(_record_status_failure, target=target), state)
+    return key, state.replace(events=history)
 
 
 def _instruct_status(key, state, *, attacker_idx):
@@ -452,7 +495,14 @@ def _instruct_status(key, state, *, attacker_idx):
 def _status_move_effects(key, state, attacker_idx, move, stat_index, boost_value):
     """Select a status handler, leaving forced switching to its dispatch path."""
     branch = status_handler_index(move)
-    return jax.lax.switch(
+    history = state.events
+    # The generic handler can write HP (4), status and reactions (14),
+    # confusion (5), attraction (2), field callbacks (17), restrictions (3),
+    # Charge (1), and up to three rows per target-stage entry. All other
+    # handlers fit within 48 rows, including both ability lifecycle changes.
+    capacity = min(history.data.shape[0], max(48, 46 + 3 * move.boost_stat.size))
+    state = state.replace(events=empty_pending(capacity))
+    key, state = jax.lax.switch(
         branch,
         (
             partial(_status_direct, attacker_idx=attacker_idx, move=move),
@@ -476,6 +526,7 @@ def _status_move_effects(key, state, attacker_idx, move, stat_index, boost_value
         key,
         state,
     )
+    return key, state.replace(events=commit_pending(history, state.events))
 
 
 def status_handler_index(move):
@@ -518,12 +569,16 @@ def _fail_destiny_bond(s, *, player):
 def use_destiny_bond(state, player):
     """Activate Destiny Bond, or remove it and fail on consecutive execution."""
     active = state.volatile_status.destiny_bond[player, 0]
-    return jax.lax.cond(
+    history = state.events
+    # Either branch can emit at most one condition row.
+    state = state.replace(events=empty_pending(1))
+    state = jax.lax.cond(
         active,
         partial(_fail_destiny_bond, player=player),
         partial(_activate_destiny_bond, player=player),
         state,
     )
+    return state.replace(events=commit_pending(history, state.events))
 
 
 def _apply_move_status(k, s, *, source, target, move, ability):

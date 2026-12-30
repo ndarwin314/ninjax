@@ -78,17 +78,17 @@ def test_instruct_uses_remaining_pp_before_the_ordinary_action(neutral_type):
     # focused move tests above compile the shared move dispatcher.
     with jax.disable_jit():
         episode, _ = env.reset(key)
-        battle = add_boosts(episode.battle, 0, StatEnum.SPEED, 6)
+        battle = add_boosts(episode.battle_with_writer(), 0, StatEnum.SPEED, 6)
         v = battle.volatile_status
         battle = battle.replace(volatile_status=v.replace(move_history=v.move_history.replace(
             last_move_id=v.move_history.last_move_id.at[1, 0].set(33))))
-    episode = episode.replace(battle=battle)
+    episode = episode.store_battle(battle)
     actions = jnp.array([0, 0])
     with jax.disable_jit():
         episode, step = env.step(episode, actions)
     assert not step.extras['invalid_action']
     assert episode.battle.active_move_field('current_pp', 1)[0, 0] == 0
-    events = episode.battle.events.unpack()
+    events = episode.event_history.unpack()
     attempted = events.valid & (events.kind == EventKind.MOVE)
     assert events.detail[attempted].tolist() == [689, 33]
 

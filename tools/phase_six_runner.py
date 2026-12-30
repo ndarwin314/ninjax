@@ -13,6 +13,7 @@ from ninjax.enums.moves import HitRule
 from tools.staged import staged_event_donation as donation
 from tools import phase_six_damage as damage
 from tools.staged import staged_route_experiments as routes
+from tools.staged import staged_pending_events as pending_events
 
 
 @dataclass(frozen=True)
@@ -165,7 +166,8 @@ def single_group(route, enabled):
 
 def multi_lane(key, state, player, move, enabled):
     """Execute the production hit loop on a lane in the multi-hit group."""
-    return damage.multi_hit.resolve_multi_hit(key, state, player, move, hit_loop_eligible=enabled)
+    return damage.multi_hit.resolve_multi_hit(key, state, player, move, hit_loop_eligible=enabled,
+                                              buffered_hits=False)
 
 
 def multi_group(route, enabled):
@@ -195,7 +197,7 @@ def any_eligible(eligible):
     return jnp.any(eligible)
 
 
-def device_continuation(route, eligible, *, capacity, extra_invariants=()):
+def _device_continuation(route, eligible, *, capacity, extra_invariants=()):
     """Keep continuation selection, overflow fallback, and scattering on device."""
     continuation = (partial(continue_group, extra_invariants=extra_invariants)
                     if extra_invariants else continue_group)
@@ -221,6 +223,19 @@ def device_continuation(route, eligible, *, capacity, extra_invariants=()):
         return jax.lax.cond(count > capacity, full, compact, operand=None)
 
     return jax.lax.cond(jnp.any(eligible), execute, lambda args: args[0][:2], (route, eligible))
+
+
+def device_continuation(route, eligible, *, capacity, extra_invariants=()):
+    """Run the A7 damage route with optional isolated transition rows.
+
+    The local writer spans the first hit, continuation, and finalization.
+    An overflowing lane replays the complete route from its original key and
+    history, including when the continuation bucket itself overflows.
+    """
+    execute = partial(_device_continuation, capacity=capacity, extra_invariants=extra_invariants)
+    if pending_events.ENABLED:
+        return pending_events.run_pending_route(route, eligible, execute=execute)
+    return execute(route, eligible)
 
 
 def build_damage(case, capacity, tree, example, fallback, compile_stage, *, a5_base="A2"):

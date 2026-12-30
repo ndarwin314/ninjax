@@ -208,7 +208,7 @@ def collect_refill(options, bank, games, seed, *, runner_factory=compile_runner,
             readback_started = perf_counter()
             with scope("ninjax.host_readback"):
                 occupied, overflow, terminal, valid, encoded, transformations = jax.device_get((
-                    after.battle.events.count, after.battle.events.overflow, after.phase == Phase.TERMINAL,
+                    after.event_history.count, after.event_history.overflow, after.phase == Phase.TERMINAL,
                     accepted.astype(bool), action.encode(), action.transformation))
             if markers is not None:
                 marker = dict(batch=iteration, active=int(active.sum()), select=select_started,

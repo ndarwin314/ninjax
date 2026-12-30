@@ -23,6 +23,7 @@ from ninjax.moves.finalization import _struggle_recoil, finish_attempt
 from ninjax.moves.locked import update_lock
 from ninjax.moves.properties import effective_move
 from ninjax.moves.routing import _apply_move_effects, ignore_target_ability, move_misses
+from ninjax.records.pending import commit_pending, empty_pending
 from ninjax.records.events import Cause, EventKind, emit
 from ninjax.records.hits import HitOutcome, HitResults, record_hit
 from ninjax.restrictions import gravity_blocks_move, move_blocked_at_execution
@@ -132,7 +133,11 @@ def move_used(key, state: BattleState, attacker_index, move_index, continued=Fal
         v.continuation.semi_invulnerability.at[attacker_index, 0].set(jnp.where(
             continued, SemiInvulnerability.NONE, v.continuation.semi_invulnerability[attacker_index, 0])))))
     hit = state.hit_results[0].outcome == HitOutcome.HIT
-    return key, jax.lax.cond(struggle & hit, partial(_struggle_recoil, player=attacker_index), _identity, state)
+    history = state.events
+    # Direct Struggle recoil can emit HP and a faint or Sitrus healing.
+    state = state.replace(events=empty_pending(4))
+    state = jax.lax.cond(struggle & hit, partial(_struggle_recoil, player=attacker_index), _identity, state)
+    return key, state.replace(events=commit_pending(history, state.events))
 
 
 def _prepare_struggle_use(key, state, player, unused_index):
@@ -334,6 +339,10 @@ def dispatch_selected_move(key, state, attacker_index, move_index, continued=Fal
     # A copied Petal Dance may sample a rampage duration, but Dancer does
     # not acquire a new repeat lock or overwrite an existing one.
     lock = state.volatile_status.continuation.locked
+    history = state.events
+    # Lock cleanup can confuse and trigger Lum. Failed-attempt cleanup has
+    # a 24-row bound, and consuming Charge contributes one more row.
+    state = state.replace(events=empty_pending(min(30, history.data.shape[0])))
     dancing = state.volatile_status.queued_move.dancer_execution[attacker_index, 0]
     existing = lock.move_id[attacker_index, 0] != 0
     key, state = jax.lax.cond(
@@ -355,7 +364,8 @@ def dispatch_selected_move(key, state, attacker_index, move_index, continued=Fal
         partial(finish_attempt, player=attacker_index, move=move),
         state,
     )
-    return key, consume_electric_charge(state, attacker_index, attempted_move, enabled=~struggle)
+    state = consume_electric_charge(state, attacker_index, attempted_move, enabled=~struggle)
+    return key, state.replace(events=commit_pending(history, state.events))
 
 
 def _fail_sleep_talk(k, s, *, player, move_index):
@@ -618,8 +628,8 @@ def _finish_called_move(key, state, player, selected, ready, install, called, sl
                         original, old_move, old_override, sleep_talk):
     """Restore caller bookkeeping without selecting the event history.
 
-    Leppa runs after restoring the caller slot and may append an item event.
-    Keep that writer, including any speculative gate, through context cleanup.
+    Leppa runs on the restored caller slot. Commit its buffered rows after
+    restoring context, using the original writer and any speculative gate.
     """
     core = jax.lax.cond(install, partial(_remember_called_continuation, player=player,
         index=selected, called=called), _identity, state.core())
@@ -627,12 +637,14 @@ def _finish_called_move(key, state, player, selected, ready, install, called, sl
         partial(_restore_copycat, player=player, slot=slot, index=selected,
                 original=original, identifier=called.identifier[0], old_move=old_move),
         _identity, core)
-    state = leppa_berry(core.replace(events=state.events), player)
+    history = state.events
+    # Leppa consumption and optional Cheek Pouch healing precede context restoration.
+    state = leppa_berry(core.replace(events=empty_pending(2)), player)
     core = jax.lax.cond(
         (sleep_talk & ready) | install,
         partial(_restore_sleep_talk_context, old_move=old_move, player=player, old_override=old_override),
         _identity, state.core())
-    return key, core.replace(events=state.events)
+    return key, core.replace(events=commit_pending(history, state.events))
 
 
 def _identity_move(data, candidate):

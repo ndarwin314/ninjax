@@ -35,8 +35,8 @@ state = state.replace(battle=battle.replace(boosts=boosts))
 action = BattleAction.from_legacy(jnp.array([0, 0]))
 with jax.disable_jit():
     after, timestep = env.step(state, action)
-assert int(after.battle.events.count) == 32
-assert bool(after.battle.events.overflow)
+assert int(after.event_history.count) == 32
+assert bool(after.event_history.overflow)
 batch_state, batch_action, batch_after, batch_timestep = (
     stack([tree]) for tree in (state, action, after, timestep))
 fixed, observed, counts = recover(batch_state, batch_action, batch_after, batch_timestep,
@@ -46,15 +46,15 @@ with open(sys.argv[1], 'rb') as stream:
     saved = pickle.load(stream)
 assert saved['indices'].tolist() == [0]
 full_state, full_timestep = saved['results'][0]
-assert int(full_state.battle.events.count) == 43
-assert not bool(full_state.battle.events.overflow)
+assert int(full_state.event_history.count) == 43
+assert not bool(full_state.event_history.overflow)
 expected = _prefix(full_state, full_timestep)
 actual = jax.tree.map(lambda x: x[0], (fixed, observed))
 for x, y in zip(jax.tree.leaves(actual), jax.tree.leaves(expected), strict=True):
     if jax.dtypes.issubdtype(x.dtype, jax.dtypes.prng_key):
         x, y = jax.random.key_data(x), jax.random.key_data(y)
     np.testing.assert_array_equal(x, y)
-assert bool(fixed.battle.events.overflow[0])
+assert bool(fixed.event_history.overflow[0])
 """
 
 

@@ -131,13 +131,13 @@ def instruct_batch(args, cpu, gpu):
         _, base = bench._cases(args)
         episode, action = base[0]
         episode = optim.equip_move(optim.equip_move(episode, 0, "Instruct"), 1, "Tackle")
-        battle = add_boosts(episode.battle, 0, StatEnum.SPEED, 6)
+        battle = add_boosts(episode.battle_with_writer(), 0, StatEnum.SPEED, 6)
         slot = battle.active_index[1, 0]
         team = battle.team
         bank = team.moves.replace(current_pp=team.moves.current_pp.at[1, slot, 0, 0].set(1))
         volatile = battle.volatile_status
         history = volatile.move_history.replace(last_move_id=volatile.move_history.last_move_id.at[1, 0].set(33))
-        episode = episode.replace(battle=battle.replace(
+        episode = episode.store_battle(battle.replace(
             team=team.replace(moves=bank), volatile_status=volatile.replace(move_history=history)))
         return jax.device_put(bench.repeat_lanes(bench.stack([(episode, action)]), args.width, 1), gpu)
 
@@ -146,7 +146,7 @@ def check_instruct(result, output_tree, width):
     """Require the expected move event order in every directed Instruct lane."""
     tree = output_tree.children()[0]
     episode = jax.tree.unflatten(tree, result[:tree.num_leaves])
-    events = bench.to_host(jax.vmap(type(episode.battle.events).unpack)(episode.battle.events))
+    events = bench.to_host(jax.vmap(type(episode.event_history).unpack)(episode.event_history))
     move_ids = [events.detail[index][events.valid[index] & (events.kind[index] == EventKind.MOVE)].tolist()
                 for index in range(width)]
     if any(ids != [689, 33] for ids in move_ids):

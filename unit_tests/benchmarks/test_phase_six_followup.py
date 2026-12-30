@@ -6,7 +6,12 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from ninjax.moves import multi_hit
+from ninjax.records.events import EventKind, emit, gate_events
+from ninjax.teams.construction import make_move
 from tools import phase_six_runner as runner
+from tools.staged import staged_pending_events
+from unit_tests.battle.test_battle import neutral_type
 
 
 @pytest.mark.parametrize(
@@ -66,6 +71,65 @@ def test_any_eligible_handles_empty_and_live_batches():
     """The batch-wide gate reflects whether any lane requires damage."""
     assert not bool(jax.jit(runner.any_eligible)(jnp.array([False, False])))
     assert bool(jax.jit(runner.any_eligible)(jnp.array([False, True])))
+
+
+def _record_damage_switch(state, *, index):
+    """Write a switch with an apparent destination."""
+    return emit(state, EventKind.SWITCH, 0, detail=index + 1, apparent_after=jnp.int32(4))
+
+
+def _record_damage_hp(state, *, index):
+    """Write an HP row without a switch destination."""
+    return emit(state, EventKind.HP, 1, detail=index + 1)
+
+
+def _record_damage_hit(args, *, index, attacker_idx, **unused):
+    """Record a hit and exercise switch-row recovery on the second player."""
+    key, state, hits = args
+    state = jax.lax.cond(
+        attacker_idx == 1,
+        partial(_record_damage_switch, index=index),
+        partial(_record_damage_hp, index=index),
+        state,
+    )
+    return jax.random.split(key)[0], state, hits + 1
+
+
+def _keep_damage_result(state, *unused):
+    """Preserve the hit-loop result for the staged comparison."""
+    return state
+
+
+@pytest.mark.parametrize(('capacity', 'pending_capacity'), [(1, 1), (4, 16)])
+def test_device_pending_damage_matches_control(neutral_type, monkeypatch, capacity, pending_capacity):
+    """Compare compact and full fallback paths, event gates, and row recovery."""
+    key, state = neutral_type
+    events = state.events.replace(
+        count=jnp.int32(1), data=state.events.data.at[0].set(7),
+        apparent_switch_to=jnp.arange(state.events.data.shape[0]))
+    state = state.replace(events=events)
+    states = jax.tree.map(lambda x: jnp.stack((x, x, x, x)), state)
+    states = jax.vmap(gate_events)(states, jnp.array([True, True, False, True]))
+    keys = jax.random.split(key, 4)
+    players = jnp.array([0, 1, 0, 1], jnp.int32)
+    move = make_move('Surging Strikes').replace(base_power=jnp.array([2]))
+    moves = jax.tree.map(lambda x: jnp.stack((x, x, x, x)), move)
+    route = (keys, states, players, moves)
+    selected = jnp.array([True, True, True, False])
+    monkeypatch.setattr(multi_hit, '_attempt_multi_hit', _record_damage_hit)
+    monkeypatch.setattr(multi_hit, '_PENDING_HITS', False)
+    monkeypatch.setattr(multi_hit, 'finish_damaging_move', _keep_damage_result)
+    monkeypatch.setattr(runner.damage, 'finish_damaging_move', _keep_damage_result)
+    monkeypatch.setattr(staged_pending_events, '_CAPACITY', pending_capacity)
+    with jax.disable_jit(False):
+        monkeypatch.setattr(staged_pending_events, 'ENABLED', False)
+        expected = jax.jit(partial(runner.device_continuation, capacity=capacity))(route, selected)
+        monkeypatch.setattr(staged_pending_events, 'ENABLED', True)
+        actual = jax.jit(partial(runner.device_continuation, capacity=capacity))(route, selected)
+    for result, reference in zip(jax.tree.leaves(actual), jax.tree.leaves(expected), strict=True):
+        if jax.dtypes.issubdtype(result.dtype, jax.dtypes.prng_key):
+            result, reference = jax.random.key_data(result), jax.random.key_data(reference)
+        np.testing.assert_array_equal(result, reference)
 
 
 @pytest.mark.parametrize("case", ["A6", "A7", "A8"])

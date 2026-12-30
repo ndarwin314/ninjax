@@ -322,7 +322,7 @@ def verify_delayed_controls(tree, cases, original, report):
     """Require real delayed-impact events and timer updates in the baseline controls."""
     output_tree = jax.tree_util.treedef_tuple((tree.children()[0], *tree.children()[2:]))
     episode, _, _ = jax.tree.unflatten(output_tree, original(*cases["due_and_countdown"][0]))
-    events = episode.battle.events
+    events = episode.event_history
     resolved = events.valid[0] & (events.kind[0] == EventKind.CONDITION) & (
         (events.detail[0] == 248) | (events.detail[0] == 353)) & (events.before[0] == 1) & (events.after[0] == 0)
     if not bool(jnp.any(resolved)):
