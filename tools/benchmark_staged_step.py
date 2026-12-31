@@ -202,7 +202,7 @@ def _write_if(state, accepted):
 
 def _public_history(state):
     """Drop the lane predicate before returning to shared stage interfaces."""
-    return state.replace(events=state.events.history()) if CORE_ROLLBACK else state
+    return state.with_writer(state.events.history()) if CORE_ROLLBACK else state
 
 
 def attempt(data):
@@ -305,18 +305,18 @@ def _finalize_hit_deferred_history(key, state, before_effects, before_accuracy, 
     """
     current = state.events
     key, state = rollback.choose_core(ready, (key, state), before_hit)
-    state = state.replace(events=empty_pending(1))
+    state = state.with_writer(empty_pending(1))
     state = lax.cond(effects & ~delayed, routing.release_fling_item, _keep_state,
                      state, player, immediate.flung_item[0])
     pending = state.events
-    state = state.replace(events=current)
+    state = state.with_writer(current)
     key, state = rollback.choose_core(~delayed, (key, state), before_accuracy)
     state = state.replace(event_context=event_context)
     key, state = rollback.choose_core(effects, (key, state), before_effects)
     history = _select_hit_history(effects, delayed, ready, current, before_effects[1].events,
                                   before_accuracy[1].events, before_hit[1].events)
     history = commit_pending(history, pending)
-    return key, state.replace(events=history)
+    return key, state.with_writer(history)
 
 
 def finalize_hit(data):

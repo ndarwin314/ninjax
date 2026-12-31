@@ -73,9 +73,9 @@ def test_damaging_restriction_is_visible_and_blocks_selection(
     env = Battle(teams=state.team)
     episode, _ = env.reset(key)
     assert env.legal_action_mask(episode)[1, 0]
-    _, out = route_restriction_hit(key, episode.battle, 0, 0, 0)
+    _, out = route_restriction_hit(key, episode.battle_with_writer(), 0, 0, 0)
     assert getattr(out.volatile_status.restrictions, timer)[1, 0] == 2
-    restricted = episode.replace(battle=out)
+    restricted = episode.store_battle(out)
     mask = env.legal_action_mask(restricted)
     assert not mask[1, 0] and mask[1, 1]
     assert getattr(env.observe(restricted).active, timer)[1, 0] == 2

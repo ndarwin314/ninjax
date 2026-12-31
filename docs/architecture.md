@@ -5,7 +5,7 @@ A caller builds teams, passes them to `Battle(teams, params)`, and calls
 `EpisodeState` and a Jumanji time step. `EpisodeState` owns the PRNG key,
 decision phase, pending turn, and committed `transition_events`. Its
 `BattleState` owns the team arrays, active slots, conditions, and mechanic
-state. Public decision states keep `battle.events` empty. The player dimension
+state. `BattleState` has no event field. Emitting callbacks take a core and a writer, paired as `BattleWithWriter` where a stage needs one PyTree. The player dimension
 is internal to one battle. Batching adds a separate outer axis.
 
 The optional [shared move catalogue](experiments/shared-move-catalogue.md) keeps immutable

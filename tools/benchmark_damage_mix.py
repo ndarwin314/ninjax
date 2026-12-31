@@ -19,7 +19,7 @@ from ninjax.enums.moves import HitRule, SecondaryEffectType
 from ninjax.enums.pokemon import Status, Type
 from ninjax.moves.multi_hit import do_damaging_move
 from ninjax.pokemon import Pokemon
-from ninjax.records.events import Cause, EventKind, INT_FIELDS, unpack_data
+from ninjax.records.events import Cause, EventBuffer, EventKind, INT_FIELDS, unpack_data
 from ninjax.records.hits import HitOutcome
 from ninjax.side.state import BattleState, EventContext
 from ninjax.teams.construction import make_move
@@ -68,7 +68,7 @@ def fixtures(batch_size):
     default_moves = stack([catalogue[name] for name in SINGLE_HIT[:4]])
     mon = Pokemon(type_list=jnp.int32([Type.NORMAL, Type.NONE]), moves=default_moves)
     side = stack([mon] * 6)
-    base = BattleState(team=stack([side, side]))
+    base = BattleState(team=stack([side, side])).with_writer(EventBuffer.empty())
     lanes = []
     for index, name in enumerate(names):
         player = index % 2

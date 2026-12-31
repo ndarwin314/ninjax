@@ -131,7 +131,8 @@ class EpisodeState(struct.PyTreeNode):
     @property
     def event_history(self):
         """Read the outer transition writer, or an attached legacy writer."""
-        return self.transition_events if self.battle.events is None else self.battle.events
+        writer = getattr(self.battle, 'events', None)
+        return self.transition_events if writer is None else writer
 
     def with_transition_events(self, events):
         """Store accepted history beside the battle core."""
@@ -139,15 +140,13 @@ class EpisodeState(struct.PyTreeNode):
 
     def separate_history(self):
         """Normalize an episode from a legacy writer-bearing representation."""
-        if self.battle.events is None:
-            return self
-        return self.with_transition_events(self.battle.events)
+        events = getattr(self.battle, 'events', None)
+        return self if events is None else self.with_transition_events(events)
 
     def battle_with_writer(self):
         """Attach the current writer for a mechanic callback that can emit."""
-        if self.battle.events is not None or self.transition_events is None:
-            return self.battle
-        return self.battle.replace(events=self.transition_events)
+        writer = self.event_history
+        return self.battle.core() if writer is None else self.battle.with_writer(writer)
 
     def store_battle(self, battle):
         """Recover the outer writer after a mechanic callback returns."""
@@ -156,6 +155,6 @@ class EpisodeState(struct.PyTreeNode):
 
     def core(self):
         """Drop both writer representations from a decision snapshot."""
-        if self.battle.events is None and self.transition_events is None:
+        if not hasattr(self.battle, "events") and self.transition_events is None:
             return self
         return self.with_transition_events(None)

@@ -13,11 +13,11 @@ from ninjax.battle.types import ActionType, BattleAction, Transformation
 from ninjax.enums.moves import MoveResult
 from ninjax.moves.execution import continuation_move, continuation_slot, move_interrupted, move_used
 from ninjax.moves.locked import clear_lock, interrupt_lock
-from ninjax.records.events import Cause, EventKind, emit
+from ninjax.records.events import Cause, EventBuffer, EventKind, emit
 from ninjax.records.hits import HitOutcome, HitResults
 from ninjax.restrictions import gravity_blocks_move, move_blocked_at_execution, resolve_move
 from ninjax.side.faint_effects import clear_destiny_bond, resolve_faints
-from ninjax.side.state import BattleState
+from ninjax.side.state import BattleState, BattleWithWriter
 from ninjax.side.trapping import voluntary_switch_blocked
 from ninjax.side.updates import update_active_fields
 
@@ -215,14 +215,23 @@ def _prepare_charge_release(key, state, player, unused_index):
 
 def step_switch(
     key: chex.PRNGKey,
-    state: BattleState,
+    state: BattleWithWriter,
     player_index: int | jax.Array,
     index: int | jax.Array,
     is_tera: bool | jax.Array
-) -> tuple[jax.Array, BattleState]:
+) -> tuple[jax.Array, BattleWithWriter]:
     """Advance the action key and execute the selected switch with a separate key."""
     key, state = _switch_before_checkpoint(key, state, player_index, index)
     return _action_checkpoint(key, state)
+
+
+def step_switch_with_writer(
+    key, battle: BattleState, writer: EventBuffer, player_index, index, is_tera=False,
+) -> tuple[jax.Array, BattleState, EventBuffer]:
+    """Execute a standalone switch and return its core and writer separately."""
+    key, result = step_switch(key, battle.with_writer(writer), player_index, index, is_tera)
+    core, events = result.split()
+    return key, core, events
 
 
 def _switch_before_checkpoint(key, state, player_index, index):
@@ -235,11 +244,11 @@ def _switch_before_checkpoint(key, state, player_index, index):
 
 def step_action(
     key: chex.PRNGKey,
-    state: BattleState,
+    state: BattleWithWriter,
     action: int | jax.Array | BattleAction,
     player_index: int | jax.Array,
     *, switch_committed=False,
-) -> tuple[jax.Array, BattleState]:
+) -> tuple[jax.Array, BattleWithWriter]:
     """Execute a choice, validating new voluntary switches against trapping.
 
     Schedulers pass a static `switch_committed=True` after validating both
@@ -256,6 +265,15 @@ def step_action(
         partial(_execute_ordinary_callback, action=action, player_index=player_index,
                 switch_committed=switch_committed),
         _keep_key_state, key, state)
+
+
+def step_action_with_writer(key, battle: BattleState, writer: EventBuffer, action, player_index,
+                            *, switch_committed=False) -> tuple[jax.Array, BattleState, EventBuffer]:
+    """Execute a standalone choice with separate core and writer operands."""
+    key, result = step_action(key, battle.with_writer(writer), action, player_index,
+                              switch_committed=switch_committed)
+    core, events = result.split()
+    return key, core, events
 
 
 def _ordinary_action(key, state, action, player_index, *, switch_committed=False):

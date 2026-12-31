@@ -93,7 +93,7 @@ def _advance_lock(key, state, *, player, hit):
                               _keep_key_state, key, state)
     core = jax.lax.cond((complete | cancel) & ~finish,
                         partial(clear_lock, player=player), _identity, state.core())
-    return key, core.replace(events=commit_pending(history, state.events))
+    return key, core.with_writer(commit_pending(history, state.events))
 
 
 def interrupt_lock(key, state, player):

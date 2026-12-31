@@ -64,7 +64,7 @@ def neutral_type():
     mon = Pokemon(type_list=type_list, moves=moves)
     mons = stack([mon for _ in range(6)])
     mons = stack([mons, mons])
-    state = BattleState(team=mons)
+    state = BattleState(team=mons).with_writer(EventBuffer.empty())
     key = random.key(5)
     return key, state
 
@@ -91,7 +91,7 @@ def battle_state():
     bad = Pokemon(type_list=jnp.array((Type.GRASS, 0)), moves=moves)
     bads = stack([bad for _ in range(6)])
     mons = stack([bads, mons])
-    state = BattleState(team=mons)
+    state = BattleState(team=mons).with_writer(EventBuffer.empty())
     key = random.key(5)
     battle = Battle()
     params = BattleParams()

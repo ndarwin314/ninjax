@@ -41,7 +41,7 @@ def capture_conditions_from_values(old, after):
     """Record changed field and side conditions in one ordered append."""
     events = _append_condition_changes(after.events, after.active_index, after.illusion_slot,
                                        after.event_context, old, condition_values(after))
-    return after.replace(events=events)
+    return after.with_writer(events)
 
 
 @jax.jit

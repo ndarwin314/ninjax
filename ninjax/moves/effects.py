@@ -471,7 +471,7 @@ def after_damage(state, player, move):
     core = jax.lax.cond(ident == 746, _jaw_lock, _skip_jaw_lock, state.core(), player)
     # Clearing stat stages can emit one row per stage. The mutually exclusive
     # spin path emits at most two rows, for Leech Seed removal and Speed.
-    state = core.replace(events=pending.empty_pending(8))
+    state = core.with_writer(pending.empty_pending(8))
     terrain_clear = (ident == 861) | (ident == 798)
     rapid = ident == 229
     mortal = (ident == 866) & ~suppressed & (state.active_field('current_hp', player)[0] > 0)

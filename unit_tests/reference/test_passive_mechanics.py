@@ -154,8 +154,8 @@ def test_choice_scarf_locks_clears_and_orders(neutral_type):
     state = configure(state, {'item': 'Choice Scarf'})
     env = Battle(state.team)
     episode, _ = env.reset(key)
-    _, locked = _prepare_move_use(key, episode.battle, 0, 1)
-    mask = env.legal_action_mask(episode.replace(battle=locked))
+    _, locked = _prepare_move_use(key, episode.battle_with_writer(), 0, 1)
+    mask = env.legal_action_mask(episode.store_battle(locked))
     assert mask[0, 1] and not mask[0, 0] and not mask[0, 2]
     switched = swap_out(key, locked, 0, 1)
     assert switched.volatile_status.restrictions.choice_lock[0, 0] == -1
@@ -577,9 +577,9 @@ def test_trapping_abilities_use_existing_action_mask(neutral_type, ability):
     env = Battle(state.team)
     episode, _ = env.reset(key)
     assert not jnp.any(env.legal_action_mask(episode)[0, 8:14])
-    ghost = update_active(episode.battle, 0, episode.battle.active[0].replace(type_list=jnp.array([Type.STEEL, Type.GHOST])))
-    assert jnp.any(env.legal_action_mask(episode.replace(battle=ghost))[0, 8:14])
+    ghost = update_active(episode.battle_with_writer(), 0, episode.battle.active[0].replace(type_list=jnp.array([Type.STEEL, Type.GHOST])))
+    assert jnp.any(env.legal_action_mask(episode.store_battle(ghost))[0, 8:14])
     assert jnp.any(env.legal_action_mask(episode.replace(phase=jnp.int32(Phase.REPLACEMENT)))[0, 8:14])
-    escaped = update_active(episode.battle, 0, episode.battle.active[0].replace(
+    escaped = update_active(episode.battle_with_writer(), 0, episode.battle.active[0].replace(
         type_list=jnp.array([Type.NORMAL, Type.NONE]), item=jnp.array([I.AIR_BALLOON])))
-    assert jnp.any(env.legal_action_mask(episode.replace(battle=escaped))[0, 8:14])
+    assert jnp.any(env.legal_action_mask(episode.store_battle(escaped))[0, 8:14])

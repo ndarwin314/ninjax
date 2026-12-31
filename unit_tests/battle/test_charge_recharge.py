@@ -253,7 +253,7 @@ def test_environment_continues_charge_and_recharge(neutral_type):
     state = equip_move(state, 'Electro Shot')
     env = Battle(state.team)
     episode, _ = env.reset(key)
-    state = episode.battle
+    state = episode.battle_with_writer()
     mon = state.active[0]
     state = update_active(state, 0, mon.replace(moves=mon.moves.replace(current_pp=mon.moves.current_pp.at[0, 0].set(0))))
     state = update_active(state, 1, state.active[1].replace(status=jnp.array([Status.SLEEP]), sleep_counter=jnp.array([2])))
@@ -262,7 +262,7 @@ def test_environment_continues_charge_and_recharge(neutral_type):
         continuation=v.continuation.replace(
             charging_move_id=v.continuation.charging_move_id.at[0, 0].set(905),
             recharging=v.continuation.recharging.at[1, 0].set(True))))
-    episode = episode.replace(battle=state)
+    episode = episode.store_battle(state)
     action = BattleAction(jnp.zeros(2, jnp.int32), jnp.full(2, ActionType.CONTINUED))
     out, ts = env.step(episode, action)
     assert not ts.extras['invalid_action']

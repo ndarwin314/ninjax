@@ -77,7 +77,7 @@ def test_copied_electric_dance_consumes_charge(neutral_type):
     with jax.disable_jit():
         env = Battle(state.team)
         episode, _ = env.reset(key)
-        episode = episode.replace(battle=set_electric_charge(episode.battle, 1))
+        episode = episode.store_battle(set_electric_charge(episode.battle_with_writer(), 1))
         actions = BattleAction(jnp.zeros(2, jnp.int32), jnp.full(2, ActionType.ATTACK))
         out, _ = env.step(episode, actions)
     assert not out.battle.volatile_status.electric_charge[1, 0]

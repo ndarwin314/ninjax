@@ -227,9 +227,9 @@ def test_residual_observation_spec(neutral_type):
     key, state = neutral_type
     env = Battle(state.team)
     episode, _ = env.reset(key)
-    battle, _ = apply_residual_status(episode.battle, 0, make_move('Aqua Ring'))
+    battle, _ = apply_residual_status(episode.battle_with_writer(), 0, make_move('Aqua Ring'))
     battle, _ = apply_residual_status(battle, 1, make_move('Yawn'))
-    obs = env.observe(episode.replace(battle=battle))
+    obs = env.observe(episode.store_battle(battle))
     env.observation_spec.validate(obs)
     assert list(obs.active.aqua_ring[:, 0]) == [True, False]
     assert list(obs.active.yawn_turns[:, 0]) == [2, 0]

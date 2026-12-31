@@ -53,30 +53,30 @@ def directed_inputs(values, tree, cpu, gpu):
     index = int(jnp.argmax(field_gate.field_eligible(data)))
     with jax.default_device(cpu):
         episode, replacement, valid, accepted = jax.tree.map(lambda x: x[index], jax.device_put(data, cpu))
-        state = update_active_fields(episode.battle, 0, status=jnp.int32([Status.NONE]))
+        state = update_active_fields(episode.battle_with_writer(), 0, status=jnp.int32([Status.NONE]))
         state = update_active_fields(state, 1, status=jnp.int32([Status.NONE]))
         volatile = state.volatile_status
         residual = volatile.residuals
         state = state.replace(volatile_status=volatile.replace(residuals=residual.replace(
             aqua_ring=jnp.zeros_like(residual.aqua_ring), ingrain=jnp.zeros_like(residual.ingrain),
             leech_seed=jnp.zeros_like(residual.leech_seed), curse=jnp.zeros_like(residual.curse))))
-        clear = episode.replace(battle=state)
-        burned = clear.replace(battle=update_active_fields(state, 0, status=jnp.int32([Status.BURN])))
+        clear = episode.store_battle(state)
+        burned = clear.store_battle(update_active_fields(state, 0, status=jnp.int32([Status.BURN])))
         toxic = update_active_fields(state, 0, status=jnp.int32([Status.TOXIC]))
-        toxic = clear.replace(battle=toxic.replace(toxic_counter=toxic.toxic_counter.at[0, 0].set(2)))
+        toxic = clear.store_battle(toxic.replace(toxic_counter=toxic.toxic_counter.at[0, 0].set(2)))
         # Leech Seed can faint the victim, and Liquid Ooze can then faint the recipient.
         seed = update_active_fields(state, 0, ability=jnp.int32([AbilityEnum.LIQUID_OOZE]), current_hp=jnp.int32([1]))
         seed = update_active_fields(seed, 1, ability=jnp.int32([AbilityEnum.NONE]), current_hp=jnp.int32([1]))
         v = seed.volatile_status
-        seed = clear.replace(battle=seed.replace(volatile_status=v.replace(
+        seed = clear.store_battle(seed.replace(volatile_status=v.replace(
             residuals=v.residuals.replace(leech_seed=v.residuals.leech_seed.at[0, 0].set(-1)))))
         root = update_active_fields(state, 0, current_hp=jnp.int32([1]))
         v = root.volatile_status
-        root = clear.replace(battle=root.replace(volatile_status=v.replace(residuals=v.residuals.replace(
+        root = clear.store_battle(root.replace(volatile_status=v.replace(residuals=v.residuals.replace(
             aqua_ring=v.residuals.aqua_ring.at[0, 0].set(-1), ingrain=v.residuals.ingrain.at[0, 0].set(-1)))))
         curse = update_active_fields(state, 0, current_hp=jnp.int32([1]))
         v = curse.volatile_status
-        curse = clear.replace(battle=curse.replace(volatile_status=v.replace(
+        curse = clear.store_battle(curse.replace(volatile_status=v.replace(
             residuals=v.residuals.replace(curse=v.residuals.curse.at[0, 0].set(-1)))))
         lanes = (clear, burned, toxic, seed, root, curse, clear, clear)
         return {

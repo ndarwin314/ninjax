@@ -225,7 +225,7 @@ def test_bypass_variants_reveal_on_reset(neutral_type, ability):
     state = update_active(state, 1, state.active[1].replace(ability=jnp.array([ability])))
     episode, _ = Battle(state.team).reset(key)
     assert episode.battle.known_abilities[1, 0] == ability
-    _, move = prepare_hit_move(key, episode.battle, 1, make_move('Dragon Pulse'))
+    _, move = prepare_hit_move(key, episode.battle_with_writer(), 1, make_move('Dragon Pulse'))
     assert move.ignore_ability[0]
 
 

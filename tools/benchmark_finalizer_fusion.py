@@ -107,13 +107,13 @@ def rollback_batch(args, cpu, gpu):
         called = copycat.replace(
             battle=copycat.battle.replace(last_executed_move=_pack_bank(make_move("Tackle"))))
         charged = optim.equip_move(episode, 0, "Solar Beam")
-        key, battle = _charge_selected_move(charged.key, charged.battle, player=0,
+        key, battle = _charge_selected_move(charged.key, charged.battle_with_writer(), player=0,
                                             identifier=make_move("Solar Beam").identifier[0])
-        charged = charged.replace(key=key, battle=battle)
+        charged = charged.store_battle(battle).replace(key=key)
         continued = action.at[0].set(5)
         v = battle.volatile_status
-        interrupted = charged.replace(
-            battle=battle.replace(volatile_status=v.replace(flinched=v.flinched.at[0, 0].set(True))))
+        interrupted = charged.store_battle(
+            battle.replace(volatile_status=v.replace(flinched=v.flinched.at[0, 0].set(True))))
         strike = optim.equip_move(episode, 0, "Tackle")
         slot = strike.battle.active_index[0, 0]
         team = strike.battle.team

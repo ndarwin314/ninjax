@@ -23,7 +23,8 @@ def choose_core(enabled, updated, old):
     key, state = updated
     selected, core = jax.tree.map(partial(jnp.where, enabled),
                                   snapshot(key, state), snapshot(*old))
-    return selected, core.replace(events=state.events)
+    writer = getattr(state, 'events', None)
+    return selected, core if writer is None else core.with_writer(writer)
 
 
 def _keep_state(state, *_):

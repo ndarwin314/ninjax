@@ -175,6 +175,7 @@ def canonicalize_batched(state, timestep, accepted):
 
 def convert_legacy_batch(states):
     """Validate and convert every lane in a leading batch."""
+    states = states.separate_history()
     pairs, _ = jax.tree_util.tree_flatten_with_path(states.battle.team.moves)
     for path, value in pairs:
         name = jax.tree_util.keystr(path)

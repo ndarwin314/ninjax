@@ -30,10 +30,10 @@ def test_trapping_ability_masks_only_voluntary_switches(neutral_type, ability, t
     key, state = neutral_type
     env = Battle(state.team)
     episode, _ = env.reset(key)
-    state = update_active(episode.battle, 0, episode.battle.active[0].replace(
+    state = update_active(episode.battle_with_writer(), 0, episode.battle.active[0].replace(
         type_list=jnp.array(types), item=jnp.array([item])))
     state = update_active(state, 1, state.active[1].replace(ability=jnp.array([ability])))
-    episode = episode.replace(battle=state.replace(gravity_duration=jnp.int32(gravity)))
+    episode = episode.store_battle(state.replace(gravity_duration=jnp.int32(gravity)))
     assert bool(jnp.any(env.legal_action_mask(episode)[0, 8:14])) != blocked
     replacement = episode.replace(phase=jnp.int32(Phase.REPLACEMENT))
     assert jnp.any(env.legal_action_mask(replacement)[0, 8:14])

@@ -61,7 +61,7 @@ def copy_episode(state, setting):
         return state
     events = state.event_history
     values = {name: jnp.array(getattr(events, name), copy=True) for name in fields}
-    return state.store_battle(state.battle_with_writer().replace(events=events.replace(**values)))
+    return state.store_battle(state.battle_with_writer().with_writer(events.replace(**values)))
 
 
 def combined_mode():

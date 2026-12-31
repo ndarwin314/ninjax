@@ -69,7 +69,7 @@ def _direct_status_move_rest(args, *, player):
     pending = candidate.events.replace(count=jnp.where(success, candidate.events.count, 0),
                                        overflow=success & candidate.events.overflow)
     core = jax.tree.map(partial(jnp.where, success), candidate.core(), s.core())
-    state = core.replace(events=commit_pending(history, pending))
+    state = core.with_writer(commit_pending(history, pending))
     heal = partial(_direct_status_move_heal, player=player, mon=mon)
     # Rest's failure needs an explicit move outcome for Stomping Tantrum.
     result = jax.lax.cond(success, heal, partial(_direct_status_move_record_hit, player=player), state)
@@ -446,7 +446,7 @@ def _cost_boost(state, player, move):
     pending = candidate.events.replace(count=jnp.where(success, candidate.events.count, 0),
                                        overflow=success & candidate.events.overflow)
     core = jax.tree.map(partial(jnp.where, success), candidate.core(), state.core())
-    state = core.replace(events=commit_pending(history, pending))
+    state = core.with_writer(commit_pending(history, pending))
     return jax.lax.cond(success, _identity, partial(_record_status_failure, target=player), state)
 
 
@@ -466,7 +466,7 @@ def _timed_condition_status(key, state, *, attacker_idx, move):
     state, success = field_condition_effect(state.core(), attacker_idx, move)
     target = jnp.where(move.target_self[0], attacker_idx, 1 - attacker_idx)
     state = jax.lax.cond(success, _identity, partial(_record_status_failure, target=target), state)
-    return key, state.replace(events=history)
+    return key, state.with_writer(history)
 
 
 def _instruct_status(key, state, *, attacker_idx):

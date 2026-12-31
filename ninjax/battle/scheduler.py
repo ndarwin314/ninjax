@@ -47,7 +47,7 @@ def _open_transition_phase(current):
     history = current.event_history
     if current.transition_events is None:
         return current.battle_with_writer()
-    return current.battle.replace(events=empty_pending(history.data.shape[0]))
+    return current.battle.with_writer(empty_pending(history.data.shape[0]))
 
 
 def _commit_transition_phase(current, battle, *, include_switches=False):
@@ -251,7 +251,7 @@ def _prepare_queued_action(current, *, enabled=True, local_writer=False):
         writer = empty_pending(history.data.shape[0], track_moves=True)
     else:
         writer = current.event_history
-    battle_with_context = battle_with_context.replace(events=writer)
+    battle_with_context = battle_with_context.with_writer(writer)
     battle_with_context = emit(battle_with_context, EventKind.ABILITY, player,
                                detail=AbilityEnum.DANCER, enabled=enabled & dancing & can_act)
     operands = (_action_snapshot(current), battle_with_context, chosen, player, can_act,
@@ -435,10 +435,10 @@ def replace_active(current, actions):
     history = current.event_history
     # The destination itself bounds the retained prefix. Saturation only
     # affects overflow after the local writer has captured that prefix.
-    battle = current.battle.replace(events=empty_pending(history.data.shape[0]))
+    battle = current.battle.with_writer(empty_pending(history.data.shape[0]))
     current, _ = lax.fori_loop(0, 2, replace_player, (current.store_battle(battle), actions))
     events = commit_pending(history, current.event_history, include_switches=True)
-    return current.store_battle(current.battle.replace(events=events)).replace(
+    return current.store_battle(current.battle.with_writer(events)).replace(
         acting_player_mask=jnp.zeros(2, bool))
 
 

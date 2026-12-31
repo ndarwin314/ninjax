@@ -13,6 +13,7 @@ from ninjax.calculations.type_effectiveness import calculate_effectiveness_multi
 from ninjax.enums.pokemon import Type
 from ninjax.moves.model import Move
 from ninjax.pokemon import Pokemon
+from ninjax.records.events import EventBuffer
 from ninjax.side.hp_effects import take_damage_percent
 from ninjax.side.state import BattleState
 from ninjax.tree import stack
@@ -147,7 +148,7 @@ def apply_fraction(hp, maxhp, fraction):
                  offensive_stat=ints, defensive_stat=ints*2, crit_stage=ints*0)
     mon = Pokemon(type_list=jnp.array([0, 0]), moves=moves, stat_table=stats, current_hp=hp)
     side = stack([mon] * 6)
-    state = BattleState(team=stack([side, side]))
+    state = BattleState(team=stack([side, side])).with_writer(EventBuffer.empty())
     return take_damage_percent(state, 0, fraction).active.current_hp[0, 0]
 
 

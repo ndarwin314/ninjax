@@ -145,3 +145,36 @@ def test_pending_routes_preserve_history_and_replay(neutral_type, monkeypatch, k
     assert actual[1].events.count[4] == history_capacity
     assert actual[1].events.overflow[4]
     assert actual[1].events.apparent_switch_to[4, -1] == -5
+
+
+def _write_test_route(key, state, player, move, stat, boost):
+    """Update the core, key and event writer as a staged move would."""
+    del move, boost
+    state = state.replace(turn_number=state.turn_number + 1)
+    return jax.random.fold_in(key, stat), emit(state, EventKind.HP, target=player, detail=stat)
+
+
+def test_explicit_route_writer_matches_staged_pair(neutral_type, monkeypatch):
+    """The route shares core and writer results under mixed selected and gated lanes."""
+    key, state = neutral_type
+    monkeypatch.setattr(candidate.routes.routing, '_status_move_effects', _write_test_route)
+    keys = jax.random.split(key, 4)
+    states = jax.tree.map(lambda x: jnp.stack([x] * 4), state)
+    states = jax.vmap(gate_events)(states, jnp.array([True, True, False, True]))
+    player = jnp.array([0, 1, 0, 1], jnp.int32)
+    move = jnp.arange(4, dtype=jnp.int32)
+    stat = jnp.arange(4, dtype=jnp.int32) + 30
+    boost = jnp.zeros(4, jnp.int32)
+    selected = jnp.array([True, False, True, True])
+    apply_pair = jax.jit(jax.vmap(partial(candidate.routes._lane, kind='status')))
+    pair_key, paired = apply_pair(keys, states, player, move, stat, boost, selected)
+    apply_explicit = jax.jit(jax.vmap(partial(candidate.routes._lane_with_writer, kind='status')))
+    direct_key, battle, events = apply_explicit(keys, states.core(), states.events,
+                                                player, move, stat, boost, selected)
+    direct = battle.with_writer(events)
+    np.testing.assert_array_equal(jax.random.key_data(pair_key), jax.random.key_data(direct_key))
+    for left, right in zip(jax.tree.leaves(paired), jax.tree.leaves(direct), strict=True):
+        np.testing.assert_array_equal(left, right)
+    np.testing.assert_array_equal(events.count, [1, 0, 0, 1])
+    np.testing.assert_array_equal(battle.turn_number, [1, 0, 1, 1])
+    assert not hasattr(battle, 'events')

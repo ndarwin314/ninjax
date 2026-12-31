@@ -172,7 +172,7 @@ def main():
     with (root/'parity-input.pickle').open('rb') as stream:
         original, _ = pickle.load(stream)
     lanes = jnp.arange(args.width, dtype=jnp.int32)
-    state = jax.tree.map(lambda x: np.asarray(x)[np.arange(args.width) % len(x)], original.battle)
+    state = jax.tree.map(lambda x: np.asarray(x)[np.arange(args.width) % len(x)], original.battle_with_writer())
     state = jax.jit(jax.vmap(prepare_lane))(state, lanes)
     histories = tuple(state.events.replace(data=state.events.data+i, count=state.events.count//i)
                       for i in (1, 2, 3))

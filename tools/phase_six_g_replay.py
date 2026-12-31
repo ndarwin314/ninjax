@@ -40,7 +40,7 @@ def decision(inputs, enabled):
                 data = staged.route_hit(staged.select_move(staged.attempt(data)))
                 context, route = data[0]
                 for _, snapshot in (*context[1:4], *route[:3]):
-                    assert (snapshot.events is None) == enabled
+                    assert (not hasattr(snapshot, "events")) == enabled
                 for stage in (staged.damage, staged.status, staged.finalize_hit, staged.finalize_move):
                     data = stage(data)
             data = staged.retire_action(staged.dispatch_other(data))
@@ -62,7 +62,8 @@ def main():
     for batch, lane in [(250, 72), (80, 80), (0, 7), (0, 53), (80, 24), (250, 38)]:
         name = f'batch-{batch:05d}'
         with (root/'capture'/name/'parity-input.pickle').open('rb') as stream:
-            inputs = jax.tree.map(lambda x: jnp.asarray(x[lane]), pickle.load(stream))
+            state, actions = pickle.load(stream)
+            inputs = jax.tree.map(lambda x: jnp.asarray(x[lane]), (state.separate_history(), actions))
         with (root/'control'/name/'output.pickle').open('rb') as stream:
             archive = pickle.load(stream)
         print('start', batch, lane, flush=True)

@@ -1,5 +1,5 @@
 """Immutable battle PyTrees and read-only views; no reactive effect imports."""
-from dataclasses import field
+from dataclasses import dataclass, field
 from functools import partial
 from math import prod
 import os
@@ -419,9 +419,6 @@ class BattleState(struct.PyTreeNode):
     illusion_broken: Array = field(default_factory=partial(jnp.zeros, (2, 6), dtype=jnp.bool_))
     public_move_ids: Array = field(default_factory=partial(jnp.zeros, (2, 6, 4), dtype=jnp.int32))
     illusion_move_ids: Array = field(default_factory=partial(jnp.zeros, (2, 4), dtype=jnp.int32))
-    # Transient writer for emitting mechanic callbacks and standalone helpers.
-    # Public episodes retain accumulated rows in EpisodeState.transition_events.
-    events: EventBuffer | None = field(default_factory=EventBuffer.empty)
     hit_results: HitResults = field(default_factory=HitResults.empty)
     damage_history: DamageHistory = field(default_factory=DamageHistory)
     # figure out how to represent no pokemon on field, maybe active_index=-1?
@@ -469,12 +466,13 @@ class BattleState(struct.PyTreeNode):
     turn_type: TurnType = TurnType.STANDARD
 
     def core(self):
-        """Return a history-free PyTree for snapshots and non-emitting queries.
+        """Return this writer-free mechanics state."""
+        # Old pickles can still have a retired events attribute in __dict__.
+        return self.replace() if 'events' in self.__dict__ else self
 
-        Keep the attribution context, hit results and damage history. Only the
-        transition log is excluded. Restore a writer before emitting events.
-        """
-        return self if self.events is None else self.replace(events=None)
+    def with_writer(self, events: EventBuffer):
+        """Pair this core with a caller-owned writer for emitting callbacks."""
+        return BattleWithWriter(self.core(), events)
 
     def __post_init__(self):
         """Allocate shape-compatible backup banks for temporary moves."""
@@ -760,3 +758,41 @@ class BattleState(struct.PyTreeNode):
         """
         # TODO: replace list comprehension with some kind of jax control flow
         return [self.team[j].is_alive * (j != self.active_index) for j in range(6)]
+
+@jax.tree_util.register_dataclass
+@dataclass(frozen=True)
+class BattleWithWriter:
+    """Transient callback operands. The writer is separate from the battle core."""
+
+    battle: BattleState
+    events: EventBuffer
+
+    def __getattr__(self, name):
+        """Read mechanics fields through the paired core."""
+        return getattr(object.__getattribute__(self, 'battle'), name)
+
+    def core(self):
+        """Return only mechanics state for snapshots and pure queries."""
+        return self.battle
+
+    def split(self):
+        """Return the updated battle core and writer as separate values."""
+        return self.battle, self.events
+
+    def with_writer(self, events: EventBuffer):
+        """Keep the core and use a different local writer."""
+        return BattleWithWriter(self.battle, events)
+
+    def replace(self, **updates):
+        """Update core fields and the writer independently."""
+        events = updates.pop('events', self.events)
+        battle = self.battle.replace(**updates) if updates else self.battle
+        return BattleWithWriter(battle, events)
+
+    def __getitem__(self, index):
+        """Preserve the writer when constructing a legacy side view."""
+        return self.battle[index].with_writer(self.events)
+
+    def replace_row(self, index, side):
+        """Replace mechanics in a legacy side view and retain the writer."""
+        return self.battle.replace_row(index, side).with_writer(self.events)

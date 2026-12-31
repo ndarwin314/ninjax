@@ -193,7 +193,7 @@ class Battle(Environment):
         """Initialize caller-provided teams and battle rules before entry abilities."""
         if self.teams is None:
             raise ValueError("Battle requires caller-provided teams for reset")
-        battle = BattleState(team=self.teams, sleep_clause=jnp.asarray(self.params.sleep_clause, dtype=bool), events=None)
+        battle = BattleState(team=self.teams, sleep_clause=jnp.asarray(self.params.sleep_clause, dtype=bool))
         state = EpisodeState(key=key, battle=battle, turn=jnp.int32(0), transition_events=EventBuffer.empty(),
                              phase=jnp.int32(Phase.TURN), acting_player_mask=jnp.ones(2, bool),
                              pending_actions=BattleAction.from_legacy(jnp.full((2,), 14, jnp.int32)),
@@ -285,8 +285,14 @@ class Battle(Environment):
         state: BattleState,
         actions: jax.Array,
         params: BattleParams,
+        *,
+        writer: EventBuffer | None = None,
     ) -> tuple[jax.Array, BattleState, jax.Array, jax.Array, dict[str, Any]]:
-        """Validate switches on the starting state before resolving both choices."""
+        """Validate switches and resolve both choices with a standalone writer."""
+        if writer is not None:
+            state = state.with_writer(writer)
+        elif not hasattr(state, 'events'):
+            state = state.with_writer(EventBuffer.empty())
         switches = (actions >= 8) & (actions < 14)
         actions = jnp.where(switches & voluntary_switch_blocked(state), 14, actions)
         is_move, index, is_tera, is_no_op = decode_action(actions)

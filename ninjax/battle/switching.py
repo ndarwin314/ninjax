@@ -347,7 +347,7 @@ def swap_out(
     state = start_illusion(state, side_idx)
     state = state.replace(events=commit_pending(history, state.events))
     core = jax.lax.cond(carry_trick, partial(pass_power_trick, player=side_idx), _identity, state.core())
-    state = core.replace(events=state.events)
+    state = core.with_writer(state.events)
     state, _ = suppress_ability(state, side_idx, carry_acid)
     state = resume_ability(state, 1-side_idx, other_ability, gas_ended)
     state = jax.lax.cond(state.entry_recovery[side_idx] != 0,

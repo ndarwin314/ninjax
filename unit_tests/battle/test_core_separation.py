@@ -57,11 +57,10 @@ def test_core_snapshot_retains_all_core_leaves(neutral_type):
     """Removing history preserves every other battle leaf and the input state."""
     key, state = neutral_type
     state = state.replace(events=_history(state, 3, overflow=True, marker=7))
-    assert state.core().events is None
+    assert not hasattr(state.core(), 'events')
     snap_key, core = jax.jit(rollback.snapshot)(key, state)
-    assert type(core) is type(state)
-    assert core.events is None
-    _assert_leaves_equal(core.replace(events=state.events), state)
+    assert not hasattr(core, 'events')
+    _assert_leaves_equal(core.with_writer(state.events), state)
     np.testing.assert_array_equal(jax.random.key_data(snap_key), jax.random.key_data(key))
     assert int(state.events.count) == 3
     assert state.events.overflow
@@ -92,7 +91,7 @@ def test_action_snapshot_records_preaction_count(neutral_type, separate):
     if separate:
         episode = episode.separate_history()
     snapshot, count = jax.jit(scheduler._action_snapshot)(episode)
-    assert snapshot.battle.events is None
+    assert not hasattr(snapshot.battle, 'events')
     assert int(count) == 5
     assert snapshot.battle.turn_number == episode.battle.turn_number
     np.testing.assert_array_equal(jax.random.key_data(snapshot.key), jax.random.key_data(key))
@@ -111,7 +110,7 @@ def test_core_rejected_decision_preserves_history(neutral_type):
         expected = env.observe(state)
         rejected, timestep = env.step(state, jnp.array([-1, -1]))
     assert timestep.extras["invalid_action"]
-    assert rejected.battle.events is None
+    assert not hasattr(rejected.battle, 'events')
     _assert_leaves_equal(rejected.transition_events, state.event_history)
     _assert_leaves_equal(timestep.observation.transitions, expected.transitions)
     np.testing.assert_array_equal(jax.random.key_data(rejected.key), jax.random.key_data(key))
@@ -144,7 +143,7 @@ def test_public_reset_step_and_observe_own_history_at_episode_boundary(neutral_t
     env = Battle(team)
     with jax.disable_jit():
         initial, first = env.reset(key)
-        assert initial.battle.events is None
+        assert not hasattr(initial.battle, 'events')
         assert initial.transition_events.count > 0
         assert initial.transition_events.kind[0] == EventKind.ABILITY
         _assert_leaves_equal(first.observation.transitions, env.observe(initial).transitions)
@@ -155,7 +154,7 @@ def test_public_reset_step_and_observe_own_history_at_episode_boundary(neutral_t
         _assert_leaves_equal(invalid.observation.transitions, first.observation.transitions)
 
         after, timestep = env.step(rejected, jnp.array([9, 10]))
-        assert after.battle.events is None
+        assert not hasattr(after.battle, 'events')
         assert not timestep.extras["invalid_action"]
         assert after.turn == 1
         np.testing.assert_array_equal(after.battle.active_index[:, 0], [1, 2])
@@ -177,10 +176,10 @@ def test_team_preview_commits_entry_events_to_outer_transition(neutral_type):
     action = BattleAction.from_legacy(jnp.array([14, 14])).replace(selection=selected)
     with jax.disable_jit():
         initial, _ = env.reset(key)
-        assert initial.battle.events is None
+        assert not hasattr(initial.battle, 'events')
         assert initial.transition_events.count == 0
         after, timestep = env.step(initial, action)
-        assert after.battle.events is None
+        assert not hasattr(after.battle, 'events')
         assert after.phase == Phase.TURN
         assert not timestep.extras["invalid_action"]
         assert after.transition_events.kind[0] == EventKind.ABILITY
@@ -208,6 +207,6 @@ def test_outer_action_drops_move_that_cannot_fit(neutral_type, monkeypatch):
             legacy = _episode(key, battle.replace(events=history)).replace(pending_actions=pending)
             expected = scheduler._execute_queued_action(legacy).separate_history()
             actual = scheduler._execute_queued_action(legacy.separate_history())
-            assert actual.battle.events is None
+            assert not hasattr(actual.battle, 'events')
             assert bool(actual.revealed_moves[0, 0, 0]) == bool(remaining)
             _assert_leaves_equal(actual, expected)

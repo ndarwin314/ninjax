@@ -16,7 +16,7 @@ from ninjax.battle.residuals import (
     step_side_conditions,
 )
 from ninjax.enums.field import Terrain, Weather
-from ninjax.records.events import Cause
+from ninjax.records.events import Cause, EventBuffer
 from ninjax.moves.delayed import resolve_delayed_attacks
 from ninjax.restrictions import tick_hit_restrictions
 from ninjax.side.faint_effects import direct_faint, resolve_faints
@@ -24,7 +24,7 @@ from ninjax.side.form_effects import reactive_form_update
 from ninjax.side.item_effects import refresh_paradox, run_berry_abilities, update_items
 from ninjax.side.property_effects import toggle_hunger_form
 from ninjax.side.residual_conditions import tick_syrup_bomb, tick_yawn
-from ninjax.side.state import BattleState
+from ninjax.side.state import BattleState, BattleWithWriter
 from ninjax.side.trapping import tick_binding
 
 
@@ -85,8 +85,8 @@ def _skip_residual_effects(key, state):
 
 def step_field(
     key: chex.PRNGKey,
-    state: BattleState,
-) -> tuple[jax.Array, BattleState]:
+    state: BattleWithWriter,
+) -> tuple[jax.Array, BattleWithWriter]:
     """Run the residual schedule, resolving faints between HP phases."""
     order = residual_speed_order(state)
     key, state = resolve_delayed_attacks(key, state, order)
@@ -137,6 +137,13 @@ def step_field(
     state = toggle_hunger_form(toggle_hunger_form(state, 0), 1)
     state = reactive_form_update(reactive_form_update(state, 0, False), 1, False)
     return key, refresh_paradox(state.replace(damage_history=state.damage_history.reset_turn()))
+
+
+def step_field_with_writer(key, battle: BattleState, writer: EventBuffer) -> tuple[jax.Array, BattleState, EventBuffer]:
+    """Resolve residuals with separate mechanics and event operands."""
+    key, result = step_field(key, battle.with_writer(writer))
+    core, events = result.split()
+    return key, core, events
 
 
 def _keep_hit_restrictions(state, order):

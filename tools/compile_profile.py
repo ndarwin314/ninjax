@@ -40,7 +40,7 @@ from ninjax.teams.curated import load_sets, make_item_pool, sample_teams
 
 def component_result(target, env, state, action):
     """Execute one component with dynamic state, player and move-slot inputs."""
-    battle, key = state.battle, state.key
+    battle, key = state.battle_with_writer(), state.key
     player, index = action[0], action[1]
     if target == 'step':
         return env.step(state, action)

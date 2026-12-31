@@ -90,7 +90,7 @@ def test_pending_replacement_matches_sequential_live_writes(neutral_type):
                                (capacity - 1, False)):
             seeded = history.replace(count=jnp.int32(start), overflow=jnp.bool_(False),
                                      apparent_switch_to=jnp.full_like(history.apparent_switch_to, -5))
-            initial = episode.with_transition_events(gate_events(episode.battle.replace(events=seeded), enabled).events)
+            initial = episode.with_transition_events(gate_events(episode.battle.with_writer(seeded), enabled).events)
             expected, _ = replace_player(1, replace_player(0, (initial, actions)))
             expected = expected.replace(acting_player_mask=jnp.zeros(2, bool))
             result = replace_active(initial, actions)

@@ -183,7 +183,7 @@ def test_shadow_tag_exemptions_and_replacements(neutral_type):
     assert jnp.array_equal(rejected.battle.active_index, state.battle.active_index)
     pivot = make_move('U-turn')
     moves = jax.tree.map(lambda x,y: x.at[0,0,0].set(y), state.battle.team.moves, pivot)
-    _, pivoted = move_hits(key, state.battle.replace(team=state.battle.team.replace(moves=moves)), 0, 0)
+    _, pivoted = move_hits(key, state.battle_with_writer().replace(team=state.battle.team.replace(moves=moves)), 0, 0)
     assert pivoted.switch_requested[0]
     ghost = state.battle.replace(team=state.battle.team.replace(type_list=state.battle.team.type_list.at[0,0].set(jnp.array([Type.GHOST,Type.NONE]))))
     assert jnp.any(env.legal_action_mask(state.replace(battle=ghost))[0,8:14])

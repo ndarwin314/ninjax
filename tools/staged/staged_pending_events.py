@@ -56,11 +56,11 @@ def _skip_pending_route(data, enabled):
 def _run_pending_route(data, enabled, *, execute):
     """Collect local rows, replay if necessary, then append the accepted prefix."""
     key, state, *operands = data
-    history = state.events
+    battle, history = state.split()
     capacity = min(_CAPACITY, history.data.shape[1])
     local = jax.tree.map(lambda leaf: jnp.broadcast_to(leaf, (enabled.size, *leaf.shape)),
                          empty_pending(capacity))
-    candidate = execute((key, state.replace(events=local), *operands), enabled)
+    candidate = execute((key, battle.with_writer(local), *operands), enabled)
     pending = candidate[1].events
     remaining = history.data.shape[1] - history.count
     storable = jnp.arange(capacity) < jnp.minimum(pending.count, remaining)[:, None]
@@ -77,4 +77,4 @@ def _run_pending_route(data, enabled, *, execute):
     commit = accepted & ~replay
     rows = pending.replace(count=jnp.where(commit, pending.count, 0),
                            overflow=commit & pending.overflow)
-    return key, core.replace(events=jax.vmap(commit_pending)(destination, rows))
+    return key, core.with_writer(jax.vmap(commit_pending)(destination, rows))

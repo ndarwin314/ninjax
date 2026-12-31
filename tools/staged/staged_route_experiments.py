@@ -51,12 +51,20 @@ def _gated_full(*values, input_tree, kind):
     return tuple(jax.tree.leaves(result))
 
 
-def _lane(key, state, player, move, stat, boost, selected, *, kind, scalar_stats=False):
-    """Apply the original per-lane callback and preserve its skipped result."""
+def _lane_with_writer(key, battle, events, player, move, stat, boost, selected, *, kind, scalar_stats=False):
+    """Route one core and explicit writer, returning their updated values separately."""
     callback = (partial(routing.do_damaging_move, hit_loop_eligible=selected, scalar_stats=scalar_stats)
                 if kind == "damage" else routing._status_move_effects)
-    return lax.cond(selected, callback, routing._skip_hit_effects,
-                    key, state, player, move, stat, boost)
+    key, result = lax.cond(selected, callback, routing._skip_hit_effects,
+                           key, battle.with_writer(events), player, move, stat, boost)
+    return key, result.core(), result.events
+
+
+def _lane(key, state, player, move, stat, boost, selected, *, kind, scalar_stats=False):
+    """Adapt the flattened staged pair to explicit route operands."""
+    key, battle, events = _lane_with_writer(key, state.core(), state.events, player, move, stat, boost,
+                                             selected, kind=kind, scalar_stats=scalar_stats)
+    return key, battle.with_writer(events)
 
 
 def _run_compact(data, *, kind, scalar_stats=False):

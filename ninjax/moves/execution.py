@@ -639,12 +639,12 @@ def _finish_called_move(key, state, player, selected, ready, install, called, sl
         _identity, core)
     history = state.events
     # Leppa consumption and optional Cheek Pouch healing precede context restoration.
-    state = leppa_berry(core.replace(events=empty_pending(2)), player)
+    state = leppa_berry(core.with_writer(empty_pending(2)), player)
     core = jax.lax.cond(
         (sleep_talk & ready) | install,
         partial(_restore_sleep_talk_context, old_move=old_move, player=player, old_override=old_override),
         _identity, state.core())
-    return key, core.replace(events=commit_pending(history, state.events))
+    return key, core.with_writer(commit_pending(history, state.events))
 
 
 def _identity_move(data, candidate):

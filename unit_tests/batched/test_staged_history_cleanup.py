@@ -47,7 +47,7 @@ def _complete(before, key, battle, *_):
 def _run(state, accepted):
     """Carry the setup writer into the original accepted and rejected branches."""
     metadata, key, context = staged.setup_action((state, False, accepted, accepted))
-    assert metadata[0].battle.events is None
+    assert not hasattr(metadata[0].battle, "events")
     prepared = metadata[1]
     completed = (prepared[0], key, context, *prepared[1:])
     result = staged.retire_action((metadata[0], completed, metadata[2], False,
@@ -110,6 +110,6 @@ def test_real_setup_suppresses_inactive_tera_and_dancer(neutral_type):
         assert before[1] > state.event_history.count
         assert active.events.count > before[1]
         metadata, _, inactive = staged.setup_action((state, False, jnp.bool_(False), jnp.bool_(False)))
-        assert metadata[0].battle.events is None
-        assert metadata[1][0][0].battle.events is None
+        assert not hasattr(metadata[0].battle, "events")
+        assert not hasattr(metadata[1][0][0].battle, "events")
         _assert_leaves_equal(inactive.events, state.event_history)

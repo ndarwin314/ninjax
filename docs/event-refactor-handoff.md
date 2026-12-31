@@ -19,12 +19,12 @@ observation contracts working throughout migration.
 
 | Step | State and next action |
 | --- | --- |
-| 1. Core snapshots | Implemented. `BattleState.core()` sets `events=None`. Scheduler snapshots retain a cursor. Staged rollback uses six core snapshots. A raw core cannot emit. |
+| 1. Core snapshots | Implemented. `BattleState` has no event field. `BattleWithWriter.core()` returns its bare mechanics operand. Scheduler snapshots retain a cursor. Staged rollback uses six core snapshots. A raw core cannot emit. |
 | 2. Local writers | Partial. Cotton Down, compact contact, residual HP, cures, Speed Boost and post-hit items use bounded rows. Several enclosing loops still carry accumulated history. |
 | 3. Pipeline separation | Residual HP groups and the phase-list scan retain accumulated history outside their loops. Holder effects and phase-local faint checkpoints append to one group block. |
 | 4. Batched commits | Combine ordered prefixes at the outer safe boundary. Repeat for hit reactions, continuation, switching and move execution. Measure each change independently. |
 | 5. Internal readers | The scheduler queries the sparse index of stored MOVE announcements after its saved cursor. Public event views still read the full rows. |
-| 6. Outer transition ownership | Public reset, step, and staged decision boundaries keep committed history in `EpisodeState.transition_events`. Scalar emitting phases commit local prefixes. The staged route and standalone mechanic helpers still have a transient `BattleState.events` writer. |
+| 6. Outer transition ownership | Public reset, step, and staged decision boundaries keep committed history in `EpisodeState.transition_events`. Scalar emitting phases commit local prefixes. The staged route and standalone callbacks carry explicit `BattleWithWriter` operands where they emit. |
 
 ## Residual HP group boundary
 
@@ -132,12 +132,17 @@ outside the action loop and opens local writers for emitting phases.
 It commits the action prefix before querying stored MOVE announcements.
 
 Staged decision boundaries, replay, recovery and reporting use the
-episode-owned writer. Staged mechanic executables still attach a
-transient writer inside their route. Rebuild flat inputs and compiled
+episode-owned writer. Staged mechanic executables carry a core and writer as a `BattleWithWriter`
+pair. The compact route adapter passes the two operands separately. Rebuild flat inputs and compiled
 stage artifacts for the new episode layout. Focused local checks covered
 reset, preview, rejection, switching, Leppa revelation, saturated MOVE
 writes, staged rollback, donation and replay projection. The saturation
 and staged rejection checks also passed with packed 32-row history.
+
+The writer split passed 67 focused local checks, including explicit
+standalone switch operands, compiled core/writer routing under JIT and
+vmap, packed damage and status recovery, and the eager Leppa regression.
+Full-width compilation and throughput were not measured.
 
 ## Correctness gates
 

@@ -112,13 +112,15 @@ compiled append operations small; observers receive the unpacked named fields.
 
 Public episodes retain their complete transition log in
 `EpisodeState.transition_events`, accessible as `state.event_history`.
-`state.battle` has no accumulated writer. `EpisodeState.core()` drops the
+`BattleState` has no event field. `EpisodeState.core()` drops the
 outer history as well and retains the episode key. Attribution context,
 damage history, hit results and visibility knowledge remain mechanic state.
 
 Scalar scheduler phases use local writers and return their accepted rows
-to the outer transition. Use `state.battle_with_writer()` and
-`state.store_battle(...)` around standalone emitting mechanic helpers.
+to the outer transition. Standalone action, switch and field helpers accept separate core and
+writer operands through their `*_with_writer` entry points. Other emitting
+callbacks use `BattleWithWriter`, an explicit PyTree pair created with
+`battle.with_writer(writer)` and unpacked with `split()`.
 Decision masks use the core. Observation projects each player's events from
 the committed log separately from building the current-state view.
 
@@ -131,7 +133,7 @@ state with the writer restored for the intervening Leppa check.
 
 The staged runner saves a core-only fallback when preparing an actor.
 Inactive lanes suppress Tera and Dancer writes during setup. Staged
-mechanic executables carry a transient writer between setup and retirement.
+mechanic executables carry the explicit core and writer pair between setup and retirement.
 Retirement stores the resulting history on the episode. The staged runner also omits
 history from attempt, use, dispatch, effects,
 accuracy and hit snapshots. A speculative writer carries the cumulative
